@@ -49,10 +49,11 @@ curl -X POST http://localhost:8001/cluster-labels
 A run rebuilds **one user's** topics from that user's own S3 Vectors index (ADR-0002, ADR-0003):
 
 - **Queue (normal trigger, ADR-0006).** data-ingestion sends `{user_id, input_id}` to the SQS FIFO
-  queue `<stack>-topic-runs.fifo` (group `user_id`, deduplication `input_id`). The Lambda Web
-  Adapter delivers each batch (up to 10 messages, at most 3 invocations at once) to `POST /events`
-  (`app/queue_handler.py`), which runs each user once per batch and reports failed users' messages
-  in `batchItemFailures`. A message whose `user_id` is not a UUID is moved to the dead-letter queue
+  queue `<stack>-topic-runs.fifo` (group `user_id`, deduplication id `sha256(user_id:input_id)`).
+  The Lambda Web Adapter delivers each batch (one message, at most 3 invocations at once) to
+  `POST /events` (`app/queue_handler.py`), which runs that user and reports a failed run's message
+  in `batchItemFailures`. One message per invocation keeps each invocation to one run, so it fits
+  the 900 s timeout; a larger batch could hold several users' runs in sequence and exceed it. A message whose `user_id` is not a UUID is moved to the dead-letter queue
   on first receive; a run that fails three receives lands there too. The function timeout is 900 s.
 - **HTTP (admin and local runs).** `POST /cluster-labels` requires `X-Ingest-User-Id: <canonical
   UUID>` (400 otherwise) and calls the same `run_for_user`. There is no whole-collection run. The

@@ -206,6 +206,9 @@ class ClusterLabelingService:
             try:
                 themes[cluster_id] = await self._labeler.label_cluster(cluster_id, cluster_points)
             except Exception:
+                # The cluster id only: the prompt and the chunks hold the
+                # user's words, and none of that belongs in a log line.
+                logger.exception("topic_naming_failed cluster_id=%d", cluster_id)
                 themes[cluster_id] = ClusterTheme(
                     theme=fallback_theme(cluster_id),
                     description=None,

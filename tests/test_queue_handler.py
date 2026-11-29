@@ -14,7 +14,7 @@ import logging
 from fastapi.testclient import TestClient
 
 from app.labeling import LabelingError
-from app.main import app, get_cluster_labeling_service, get_dead_letter_queue
+from app.main import app, get_events_dead_letter_factory, get_events_service_factory
 from app.schemas import ClusterLabelResult
 
 USER_A = "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41"
@@ -44,6 +44,9 @@ class RecordingService:
             raise LabelingError("provider unavailable")
         return result(self.status)
 
+    async def aclose(self) -> None:
+        return None
+
 
 class RecordingDeadLetterQueue:
     def __init__(self, *, failing: bool = False) -> None:
@@ -66,10 +69,16 @@ def sqs_record(message_id: str, body: object) -> dict[str, object]:
 
 
 def post_batch(service, dead_letters, records) -> dict[str, object]:
-    app.dependency_overrides[get_cluster_labeling_service] = lambda: service
-    app.dependency_overrides[get_dead_letter_queue] = lambda: dead_letters
+    return post_event(lambda: service, lambda: dead_letters, json.dumps({"Records": records}))
+
+
+def post_event(build_service, build_dead_letters, content: str) -> dict[str, object]:
+    app.dependency_overrides[get_events_service_factory] = lambda: build_service
+    app.dependency_overrides[get_events_dead_letter_factory] = lambda: build_dead_letters
     try:
-        response = TestClient(app).post("/events", json={"Records": records})
+        response = TestClient(app).post(
+            "/events", content=content, headers={"content-type": "application/json"}
+        )
     finally:
         app.dependency_overrides.clear()
     assert response.status_code == 200
@@ -165,3 +174,44 @@ def test_empty_and_over_ceiling_runs_are_acknowledged() -> None:
         )
 
         assert failed_ids(body) == []
+
+
+def _raise(message: str):
+    raise RuntimeError(message)
+
+
+def test_a_service_that_cannot_be_built_keeps_every_message_for_retry(caplog) -> None:
+    records = [
+        sqs_record("m1", {"user_id": USER_A, "input_id": "secret-input"}),
+        sqs_record("m2", {"user_id": USER_B, "input_id": "i2"}),
+    ]
+
+    with caplog.at_level(logging.ERROR):
+        body = post_event(
+            lambda: _raise("settings unavailable"),
+            lambda: RecordingDeadLetterQueue(),
+            json.dumps({"Records": records}),
+        )
+
+    assert failed_ids(body) == ["m1", "m2"]
+    assert "secret-input" not in caplog.text
+
+
+def test_a_dead_letter_queue_that_cannot_be_built_keeps_every_message_for_retry() -> None:
+    service = RecordingService()
+    records = [sqs_record("m1", {"user_id": USER_A, "input_id": "i1"})]
+
+    body = post_event(
+        lambda: service, lambda: _raise("sqs client failed"), json.dumps({"Records": records})
+    )
+
+    assert failed_ids(body) == ["m1"]
+    assert service.runs == []
+
+
+def test_a_body_that_is_not_an_sqs_event_fails_the_whole_batch() -> None:
+    # Lambda counts an empty itemIdentifier as a complete batch failure, so
+    # SQS keeps every message rather than deleting a batch nobody could read.
+    body = post_event(lambda: RecordingService(), lambda: None, "not json")
+
+    assert body == {"batchItemFailures": [{"itemIdentifier": ""}]}
