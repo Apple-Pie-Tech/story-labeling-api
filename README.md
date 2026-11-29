@@ -1,6 +1,6 @@
 # Apple Pie Story Labeling API
 
-Minimal API that clusters Qdrant story chunk embeddings with HDBSCAN, labels each cluster with Azure OpenAI, computes each non-noise cluster centroid as the per-dimension median vector, and writes the metadata back to Qdrant.
+Minimal API that clusters Qdrant story chunk embeddings with average-linkage agglomerative clustering on cosine distance, labels each cluster with Azure OpenAI, computes each non-noise cluster centroid as the per-dimension median vector, and writes the metadata back to Qdrant.
 
 ## Endpoints
 
@@ -15,8 +15,8 @@ QDRANT_API_KEY=
 QDRANT_COLLECTION=apple_pie_story_chunks
 QDRANT_SCROLL_BATCH_SIZE=256
 QDRANT_UPDATE_BATCH_SIZE=64
-HDBSCAN_MIN_CLUSTER_SIZE=10
-HDBSCAN_MIN_SAMPLES=
+CLUSTER_DISTANCE_THRESHOLD=0.66
+CLUSTER_MIN_SIZE=3
 AZURE_OPENAI_ENDPOINT=
 AZURE_OPENAI_API_KEY=
 AZURE_OPENAI_API_VERSION=2024-10-21

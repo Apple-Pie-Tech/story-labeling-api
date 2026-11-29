@@ -1,29 +1,14 @@
 from app.config import Settings
 
 
-def test_hdbscan_min_samples_blank_env_var_falls_back_to_default(monkeypatch):
-    """A blank HDBSCAN_MIN_SAMPLES (e.g. `KEY=` left in .env) must not crash
-    Settings validation; it should fall back to the documented default of
-    None, same as if the variable were absent entirely."""
-    monkeypatch.setenv("HDBSCAN_MIN_SAMPLES", "")
+def test_cluster_settings_parse_from_env(monkeypatch):
+    monkeypatch.setenv("CLUSTER_DISTANCE_THRESHOLD", "0.7")
+    monkeypatch.setenv("CLUSTER_MIN_SIZE", "4")
 
     settings = Settings()
 
-    assert settings.hdbscan_min_samples is None
-
-
-def test_hdbscan_min_samples_valid_value_still_parses(monkeypatch):
-    monkeypatch.setenv("HDBSCAN_MIN_SAMPLES", "5")
-
-    settings = Settings()
-
-    assert settings.hdbscan_min_samples == 5
-
-
-def test_hdbscan_min_samples_unset_defaults_to_none():
-    settings = Settings(hdbscan_min_cluster_size=10)
-
-    assert settings.hdbscan_min_samples is None
+    assert settings.cluster_distance_threshold == 0.7
+    assert settings.cluster_min_size == 4
 
 
 def test_blank_bedrock_labeling_temperature_means_omit(monkeypatch):
