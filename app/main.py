@@ -9,6 +9,7 @@ from app.config import Settings, get_settings
 from app.labeling import LabelingError
 from app.schemas import ClusterLabelResult
 from app.service import ClusterLabelingService
+from app.user_index import require_uuid
 from app.vector_store import VectorStoreError
 
 logger = logging.getLogger(__name__)
@@ -34,12 +35,22 @@ async def get_cluster_labeling_service(
 @app.post("/cluster-labels", response_model=ClusterLabelResult)
 async def cluster_labels(
     service: Annotated[ClusterLabelingService, Depends(get_cluster_labeling_service)],
+    x_ingest_user_id: Annotated[str | None, Header()] = None,
     x_ingest_input_id: Annotated[str | None, Header()] = None,
     x_ingest_source: Annotated[str | None, Header()] = None,
 ) -> ClusterLabelResult:
-    # This endpoint always reclusters the full collection, so these headers
-    # don't scope the work; they're accepted purely to trace which ingest
-    # run triggered a given labeling pass.
+    # Rebuilds the topics of one user, named by data-ingestion from the verified
+    # token's `sub`. The function URL is IAM-authorized, so only ingest's role
+    # (and an operator) can call this; the id is still validated, because it
+    # names the index the run reads, writes and deletes in.
+    try:
+        user_id = require_uuid(x_ingest_user_id or "")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400, detail="x-ingest-user-id must be a user UUID"
+        ) from exc
+
+    # The other two headers only trace which ingest triggered the run.
     if x_ingest_input_id or x_ingest_source:
         logger.info(
             "cluster-labels triggered by ingest input_id=%s source=%s",
@@ -48,7 +59,7 @@ async def cluster_labels(
         )
 
     try:
-        return await service.run()
+        return await service.run_for_user(user_id)
     except ClusteringError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except LabelingError as exc:

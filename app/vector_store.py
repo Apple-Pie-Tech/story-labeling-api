@@ -8,7 +8,7 @@ from importlib import import_module
 from typing import Any, Protocol, runtime_checkable
 
 from app.config import Settings
-
+from app.user_index import INDEX_NAME_PREFIX, INDEX_SPEC
 
 # Verified against the live service rather than taken from the docs:
 #
@@ -29,11 +29,7 @@ MAX_VECTORS_PER_PUT = 500
 MAX_VECTORS_PER_DELETE = 500
 MAX_VECTORS_PER_LIST = 1000
 MAX_FILTERABLE_METADATA_BYTES = 2048
-NON_FILTERABLE_METADATA_KEYS: tuple[str, ...] = (
-    "text",
-    "audio_url",
-    "clustering_description",
-)
+NON_FILTERABLE_METADATA_KEYS: tuple[str, ...] = INDEX_SPEC.non_filterable
 CLUSTERING_METADATA_PREFIX = "clustering_"
 
 
@@ -43,6 +39,10 @@ class VectorStoreError(RuntimeError):
 
 class VectorStoreConfigurationError(VectorStoreError):
     pass
+
+
+class VectorIndexNotFoundError(VectorStoreError):
+    """The user's index does not exist: they have not recorded anything yet."""
 
 
 @dataclass(frozen=True)
@@ -124,13 +124,17 @@ class S3VectorsAPI(Protocol):
 @dataclass
 class _StoreConfig:
     bucket: str
-    index: str
     list_batch_size: int
     put_batch_size: int
 
 
 class S3VectorsStoryStore:
-    """Reads the whole index, writes cluster labels back into it.
+    """Reads one user's whole index, writes cluster labels back into it.
+
+    Every method takes the index explicitly (ADR-0003): a run is confined to
+    the index app/service.py names from the user id, so nothing a run reads,
+    writes or deletes can reach another user's index. Only `user-*` names are
+    accepted, which is also all the IAM role allows.
 
     boto3 is synchronous, so calls hop to a worker thread.
     """
@@ -143,12 +147,9 @@ class S3VectorsStoryStore:
     ) -> None:
         if not settings.s3_vector_bucket:
             raise VectorStoreConfigurationError("S3_VECTOR_BUCKET is required")
-        if not settings.s3_vector_index:
-            raise VectorStoreConfigurationError("S3_VECTOR_INDEX is required")
 
         self._config = _StoreConfig(
             bucket=settings.s3_vector_bucket,
-            index=settings.s3_vector_index,
             list_batch_size=min(settings.vector_list_batch_size, MAX_VECTORS_PER_LIST),
             put_batch_size=min(settings.vector_put_batch_size, MAX_VECTORS_PER_PUT),
         )
@@ -168,13 +169,16 @@ class S3VectorsStoryStore:
             return
         await asyncio.to_thread(close)
 
-    async def load_points(self) -> LoadedPoints:
+    async def load_points(self, index: str) -> LoadedPoints:
         """Read every vector in the index, with its data and metadata.
+
+        Raises VectorIndexNotFoundError when the index does not exist yet.
 
         S3 Vectors has no Qdrant-style scroll, so a full read is ListVectors
         paginated to exhaustion. This is fine at the current corpus size and is
         the thing to revisit first if it grows past a few thousand points.
         """
+        _require_user_index(index)
         valid_points: list[StoryPoint] = []
         centroid_keys: list[str] = []
         points_read = 0
@@ -183,7 +187,7 @@ class S3VectorsStoryStore:
         while True:
             kwargs: dict[str, Any] = {
                 "vectorBucketName": self._config.bucket,
-                "indexName": self._config.index,
+                "indexName": index,
                 "returnData": True,
                 "returnMetadata": True,
                 "maxResults": self._config.list_batch_size,
@@ -194,6 +198,8 @@ class S3VectorsStoryStore:
             try:
                 page = await asyncio.to_thread(self._client.list_vectors, **kwargs)
             except Exception as exc:
+                if _error_code(exc) == "NotFoundException":
+                    raise VectorIndexNotFoundError(index) from exc
                 raise VectorStoreError(f"S3 Vectors list_vectors failed: {exc}") from exc
 
             records = page.get("vectors") or []
@@ -221,6 +227,7 @@ class S3VectorsStoryStore:
 
     async def save_clustering_payloads(
         self,
+        index: str,
         updates: Sequence[PointClusteringUpdate],
     ) -> int:
         vectors = [
@@ -231,16 +238,21 @@ class S3VectorsStoryStore:
             }
             for update in updates
         ]
-        await self._put(vectors)
+        await self._put(index, vectors)
         return len(vectors)
 
     async def replace_centroid_points(
         self,
+        index: str,
         centroids: Sequence[CentroidPoint],
         *,
         existing_centroid_keys: Sequence[str] = (),
+        owner_user_id: str,
     ) -> int:
         """Write this run's centroids and delete any the last run left behind.
+
+        Each centroid is stamped with `owner_user_id`, as ingest stamps each
+        chunk: data-provision-api drops any point not owned by the caller.
 
         Qdrant deleted centroids with a filter on `is_centroid`. DeleteVectors
         has no filter, so the keys come from the read pass; only centroids this
@@ -249,7 +261,7 @@ class S3VectorsStoryStore:
         """
         written_keys = {centroid.point_id for centroid in centroids}
         stale_keys = [key for key in existing_centroid_keys if key not in written_keys]
-        await self._delete(stale_keys)
+        await self._delete(index, stale_keys)
 
         if not centroids:
             return 0
@@ -258,36 +270,57 @@ class S3VectorsStoryStore:
             {
                 "key": centroid.point_id,
                 "data": {"float32": [float(value) for value in centroid.vector]},
-                "metadata": _validated_metadata(dict(centroid.payload), centroid.point_id),
+                "metadata": _validated_metadata(
+                    {**centroid.payload, "user_id": owner_user_id}, centroid.point_id
+                ),
             }
             for centroid in centroids
         ]
-        await self._put(vectors)
+        await self._put(index, vectors)
         return len(vectors)
 
-    async def _put(self, vectors: list[dict[str, Any]]) -> None:
+    async def _put(self, index: str, vectors: list[dict[str, Any]]) -> None:
+        _require_user_index(index)
         for batch in _batched(vectors, self._config.put_batch_size):
             try:
                 await asyncio.to_thread(
                     self._client.put_vectors,
                     vectorBucketName=self._config.bucket,
-                    indexName=self._config.index,
+                    indexName=index,
                     vectors=batch,
                 )
             except Exception as exc:
                 raise VectorStoreError(f"S3 Vectors put_vectors failed: {exc}") from exc
 
-    async def _delete(self, keys: list[str]) -> None:
+    async def _delete(self, index: str, keys: list[str]) -> None:
+        _require_user_index(index)
         for batch in _batched(keys, MAX_VECTORS_PER_DELETE):
             try:
                 await asyncio.to_thread(
                     self._client.delete_vectors,
                     vectorBucketName=self._config.bucket,
-                    indexName=self._config.index,
+                    indexName=index,
                     keys=batch,
                 )
             except Exception as exc:
                 raise VectorStoreError(f"S3 Vectors delete_vectors failed: {exc}") from exc
+
+
+def _require_user_index(index: str) -> None:
+    if not isinstance(index, str) or not index.startswith(INDEX_NAME_PREFIX):
+        raise VectorStoreError(f"refusing to touch {index!r}: not a user index")
+
+
+def _error_code(exc: BaseException) -> str | None:
+    """botocore's error code, read by shape so a test double can raise one too."""
+    response = getattr(exc, "response", None)
+    if not isinstance(response, Mapping):
+        return None
+    error = response.get("Error")
+    if not isinstance(error, Mapping):
+        return None
+    code = error.get("Code")
+    return code if isinstance(code, str) else None
 
 
 def _merged_metadata(update: PointClusteringUpdate) -> dict[str, Any]:
