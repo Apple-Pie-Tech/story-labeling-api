@@ -13,6 +13,7 @@ import numpy as np
 from app.clustering import CLUSTERING_ALGORITHM, AgglomerativeClusterer, ClusterAssignments
 from app.config import Settings
 from app.labeling import BedrockClusterLabeler, ClusterTheme
+from app.links import nearest_centroid_keys
 from app.naming import existing_topics, fallback_theme, match_topics
 from app.schemas import ClusterLabelResult
 from app.user_index import INDEX_NAME_PREFIX, index_name
@@ -238,8 +239,16 @@ class ClusterLabelingService:
                 )
             )
 
+        links = nearest_centroid_keys(
+            {_centroid_point_id(cluster_id): vector for cluster_id, vector in centroids.items()}
+        )
         centroid_points = [
-            _centroid_point(cluster_id, centroids[cluster_id], themes[cluster_id])
+            _centroid_point(
+                cluster_id,
+                centroids[cluster_id],
+                themes[cluster_id],
+                related_keys=links[_centroid_point_id(cluster_id)],
+            )
             for cluster_id in sorted(points_by_cluster)
         ]
 
@@ -278,21 +287,33 @@ def _median_centroid(points: list[StoryPoint]) -> list[float]:
     return [float(value) for value in np.median(matrix, axis=0)]
 
 
-def _centroid_point(
-    cluster_id: int,
-    vector: list[float],
-    theme: ClusterTheme,
-) -> CentroidPoint:
+def _centroid_point_id(cluster_id: int) -> str:
     # S3 Vectors keys are plain strings, so the UUID5 is no longer forced by the
     # backend as it was by Qdrant (E49). It is kept because it is the identity
     # contract: the same cluster must land on the same key across runs so a
     # centroid is replaced rather than duplicated. The readable key stays in the
     # payload.
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"centroid:{CLUSTERING_ALGORITHM}:{cluster_id}"))
+
+
+def _centroid_point(
+    cluster_id: int,
+    vector: list[float],
+    theme: ClusterTheme,
+    *,
+    related_keys: list[str] | tuple[str, ...] = (),
+) -> CentroidPoint:
     centroid_key = f"centroid:{CLUSTERING_ALGORITHM}:{cluster_id}"
+    # Unprefixed, like `is_centroid`: a cross-service contract that
+    # data-provision-api reads to draw topic links (ADR-0008). The keys are
+    # this run's centroid keys in the same index. Omitted when there is no
+    # other topic to link to.
+    related = {"related_centroid_keys": list(related_keys)} if related_keys else {}
     return CentroidPoint(
-        point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, centroid_key)),
+        point_id=_centroid_point_id(cluster_id),
         vector=vector,
         payload={
+            **related,
             # Unprefixed, unlike every other clustering key: this is what
             # data-provision-api's reader checks to mark a point as central, and
             # what the next run's read pass uses to keep centroids out of
