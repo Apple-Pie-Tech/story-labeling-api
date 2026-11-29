@@ -1,3 +1,5 @@
+import json
+import logging
 import uuid
 from dataclasses import dataclass
 
@@ -29,9 +31,15 @@ class FakeStore:
         self.centroids: list[CentroidPoint] | None = None
         self.existing_centroid_keys: tuple[str, ...] | None = None
         self.indexes: list[str] = []
+        self.loaded = False
+
+    async def count_keys(self, index: str) -> int:
+        self.indexes.append(index)
+        return len(self.points) + len(self.centroid_keys)
 
     async def load_points(self, index: str) -> LoadedPoints:
         self.indexes.append(index)
+        self.loaded = True
         return LoadedPoints(
             points_read=len(self.points),
             valid_points=self.points,
@@ -322,3 +330,44 @@ async def test_a_user_with_fewer_chunks_than_one_topic_needs_gets_an_empty_run()
     assert result.clusters_found == 0
     assert store.updates is None
     assert store.centroids is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_over_the_chunk_ceiling_stops_before_reading_any_vector(caplog) -> None:
+    store = FakeStore(make_points())
+    labeler = FakeLabeler()
+    service = ClusterLabelingService(
+        Settings(clustering_chunk_ceiling=3), store=store, labeler=labeler
+    )
+
+    with caplog.at_level(logging.INFO):
+        result = await service.run_for_user(USER_ID)
+
+    assert result.status == "ceiling_exceeded"
+    assert store.loaded is False
+    assert store.updates is None
+    events = [json.loads(r.getMessage()) for r in caplog.records if "ceiling" in r.getMessage()]
+    assert events == [
+        {
+            "event": "clustering_ceiling_exceeded",
+            "user_id_hash": USER_INDEX.removeprefix("user-"),
+            "chunks": 4,
+            "ceiling": 3,
+        }
+    ]
+    assert not any(p.text in caplog.text for p in make_points())
+
+
+@pytest.mark.asyncio
+async def test_a_run_at_the_chunk_ceiling_still_clusters() -> None:
+    store = FakeStore(make_points())
+    service = ClusterLabelingService(
+        Settings(clustering_chunk_ceiling=4),
+        store=store,
+        clusterer=FakeClusterer(labels=[0, 0, 0, -1]),
+        labeler=FakeLabeler(),
+    )
+
+    result = await service.run_for_user(USER_ID)
+
+    assert result.status == "completed"

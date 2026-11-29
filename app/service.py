@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
@@ -12,7 +14,7 @@ from app.clustering import CLUSTERING_ALGORITHM, AgglomerativeClusterer, Cluster
 from app.config import Settings
 from app.labeling import BedrockClusterLabeler, ClusterTheme
 from app.schemas import ClusterLabelResult
-from app.user_index import index_name
+from app.user_index import INDEX_NAME_PREFIX, index_name
 from app.vector_store import (
     CentroidPoint,
     LoadedPoints,
@@ -28,6 +30,8 @@ from app.vector_store import (
 # reader can tell how a topic was formed.
 CLUSTERING_SCOPE = "user_index_original_embedding_space"
 
+logger = logging.getLogger(__name__)
+
 
 class Clusterer(Protocol):
     def cluster(self, points: list[StoryPoint]) -> ClusterAssignments: ...
@@ -38,6 +42,8 @@ class Labeler(Protocol):
 
 
 class StoryStore(Protocol):
+    async def count_keys(self, index: str) -> int: ...
+
     async def load_points(self, index: str) -> LoadedPoints: ...
 
     async def save_clustering_payloads(
@@ -74,6 +80,7 @@ class ClusterLabelingService:
         labeler: Labeler | None = None,
     ) -> None:
         self._min_topic_size = max(settings.cluster_min_size, 2)
+        self._chunk_ceiling = settings.clustering_chunk_ceiling
         self._store = store or S3VectorsStoryStore(settings)
         self._clusterer = clusterer or AgglomerativeClusterer(settings)
         self._labeler = labeler or BedrockClusterLabeler(settings)
@@ -90,16 +97,23 @@ class ClusterLabelingService:
     async def run_for_user(self, user_id: str) -> ClusterLabelResult:
         """Rebuild one user's topics from their own index, and nothing else.
 
-        The single entry point for a topic run: the HTTP route calls it today,
-        and the queue consumer (ADR-0006) will. Every read, write and the stale
-        centroid delete go to `index_name(user_id)`, so other users' points,
-        topics and centroids are unreachable from here. A user with no index
-        yet has nothing to label, and the run is an "empty" no-op.
+        The single entry point for a topic run, behind both the queue consumer
+        (app/queue_handler.py, ADR-0006) and the HTTP route. Every read, write
+        and the stale centroid delete go to `index_name(user_id)`, so other
+        users' points, topics and centroids are unreachable from here. A user
+        with no index yet, or too few chunks for one topic, has nothing to
+        label, and the run is an "empty" no-op. A user over the chunk ceiling
+        gets "ceiling_exceeded" before any vector is read.
 
         Raises ValueError when `user_id` is not a canonical UUID.
         """
         index = index_name(user_id)
         try:
+            # Keys only, no vectors: what decides whether this run fits in memory
+            # must not itself need that memory.
+            key_count = await self._store.count_keys(index)
+            if key_count > self._chunk_ceiling:
+                return self._ceiling_exceeded(index, key_count)
             loaded = await self._store.load_points(index)
         except VectorIndexNotFoundError:
             return _empty_result(points_read=0)
@@ -128,6 +142,28 @@ class ClusterLabelingService:
             clusters_found=assignments.clusters_found,
             noise_points=assignments.noise_points,
             points_updated=points_updated + centroids_updated,
+        )
+
+    def _ceiling_exceeded(self, index: str, key_count: int) -> ClusterLabelResult:
+        # One structured, searchable event. The user is named by their index
+        # hash, never by id, and nothing from a chunk is logged.
+        logger.warning(
+            json.dumps(
+                {
+                    "event": "clustering_ceiling_exceeded",
+                    "user_id_hash": index.removeprefix(INDEX_NAME_PREFIX),
+                    "chunks": key_count,
+                    "ceiling": self._chunk_ceiling,
+                }
+            )
+        )
+        return ClusterLabelResult(
+            status="ceiling_exceeded",
+            points_read=0,
+            points_clustered=0,
+            clusters_found=0,
+            noise_points=0,
+            points_updated=0,
         )
 
     async def _build_write_set(

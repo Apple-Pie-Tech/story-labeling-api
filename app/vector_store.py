@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Protocol, runtime_checkable
@@ -178,31 +178,11 @@ class S3VectorsStoryStore:
         paginated to exhaustion. This is fine at the current corpus size and is
         the thing to revisit first if it grows past a few thousand points.
         """
-        _require_user_index(index)
         valid_points: list[StoryPoint] = []
         centroid_keys: list[str] = []
         points_read = 0
-        next_token: str | None = None
 
-        while True:
-            kwargs: dict[str, Any] = {
-                "vectorBucketName": self._config.bucket,
-                "indexName": index,
-                "returnData": True,
-                "returnMetadata": True,
-                "maxResults": self._config.list_batch_size,
-            }
-            if next_token:
-                kwargs["nextToken"] = next_token
-
-            try:
-                page = await asyncio.to_thread(self._client.list_vectors, **kwargs)
-            except Exception as exc:
-                if _error_code(exc) == "NotFoundException":
-                    raise VectorIndexNotFoundError(index) from exc
-                raise VectorStoreError(f"S3 Vectors list_vectors failed: {exc}") from exc
-
-            records = page.get("vectors") or []
+        async for records in self._list_pages(index, with_contents=True):
             points_read += len(records)
             for record in records:
                 if _is_centroid(record):
@@ -215,15 +195,55 @@ class S3VectorsStoryStore:
                 if story_point is not None:
                     valid_points.append(story_point)
 
-            next_token = page.get("nextToken")
-            if not next_token:
-                break
-
         return LoadedPoints(
             points_read=points_read,
             valid_points=valid_points,
             centroid_keys=tuple(centroid_keys),
         )
+
+    async def count_keys(self, index: str) -> int:
+        """Count every key in the index, chunks and centroids, reading keys only.
+
+        Raises VectorIndexNotFoundError when the index does not exist yet.
+        Used to check the chunk ceiling before any vector is fetched.
+        """
+        count = 0
+        async for records in self._list_pages(index, with_contents=False):
+            count += len(records)
+        return count
+
+    async def _list_pages(
+        self, index: str, *, with_contents: bool
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """ListVectors paginated to exhaustion, one page of records at a time."""
+        _require_user_index(index)
+        next_token: str | None = None
+
+        while True:
+            kwargs: dict[str, Any] = {
+                "vectorBucketName": self._config.bucket,
+                "indexName": index,
+                "returnData": with_contents,
+                "returnMetadata": with_contents,
+                "maxResults": (
+                    self._config.list_batch_size if with_contents else MAX_VECTORS_PER_LIST
+                ),
+            }
+            if next_token:
+                kwargs["nextToken"] = next_token
+
+            try:
+                page = await asyncio.to_thread(self._client.list_vectors, **kwargs)
+            except Exception as exc:
+                if _error_code(exc) == "NotFoundException":
+                    raise VectorIndexNotFoundError(index) from exc
+                raise VectorStoreError(f"S3 Vectors list_vectors failed: {exc}") from exc
+
+            yield page.get("vectors") or []
+
+            next_token = page.get("nextToken")
+            if not next_token:
+                return
 
     async def save_clustering_payloads(
         self,
