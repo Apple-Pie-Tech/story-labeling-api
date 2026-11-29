@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from app.clustering import ClusterAssignments
+from app.clustering import CLUSTERING_ALGORITHM, ClusterAssignments
 from app.config import Settings
 from app.labeling import ClusterTheme
 from app.service import ClusterLabelingService
@@ -123,7 +123,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
 
     clustering = clustering_by_point(store)
     assert clustering["a"] == {
-        "algorithm": "hdbscan",
+        "algorithm": CLUSTERING_ALGORITHM,
         "scope": "full_collection_original_embedding_space",
         "cluster_id": 0,
         "theme": "Kitchen Stories",
@@ -131,7 +131,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
         "is_noise": False,
     }
     assert clustering["c"] == {
-        "algorithm": "hdbscan",
+        "algorithm": CLUSTERING_ALGORITHM,
         "scope": "full_collection_original_embedding_space",
         "cluster_id": 1,
         "theme": "Cluster 1",
@@ -139,7 +139,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
         "is_noise": False,
     }
     assert clustering["d"] == {
-        "algorithm": "hdbscan",
+        "algorithm": CLUSTERING_ALGORITHM,
         "scope": "full_collection_original_embedding_space",
         "cluster_id": -1,
         "theme": "Noise / Outliers",
@@ -156,13 +156,13 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
     # null mean the same thing to every reader.
     assert store.centroids == [
         CentroidPoint(
-            point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, "centroid:hdbscan:0")),
+            point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"centroid:{CLUSTERING_ALGORITHM}:0")),
             vector=[0.15000000596046448, 0.25],
             payload={
                 "is_centroid": True,
-                "clustering_algorithm": "hdbscan",
+                "clustering_algorithm": CLUSTERING_ALGORITHM,
                 "clustering_scope": "full_collection_original_embedding_space",
-                "clustering_centroid_key": "centroid:hdbscan:0",
+                "clustering_centroid_key": f"centroid:{CLUSTERING_ALGORITHM}:0",
                 "clustering_cluster_id": 0,
                 "clustering_theme": "Kitchen Stories",
                 "clustering_description": "Memories around food.",
@@ -170,13 +170,13 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
             },
         ),
         CentroidPoint(
-            point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, "centroid:hdbscan:1")),
+            point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"centroid:{CLUSTERING_ALGORITHM}:1")),
             vector=[9.0, 9.100000381469727],
             payload={
                 "is_centroid": True,
-                "clustering_algorithm": "hdbscan",
+                "clustering_algorithm": CLUSTERING_ALGORITHM,
                 "clustering_scope": "full_collection_original_embedding_space",
-                "clustering_centroid_key": "centroid:hdbscan:1",
+                "clustering_centroid_key": f"centroid:{CLUSTERING_ALGORITHM}:1",
                 "clustering_cluster_id": 1,
                 "clustering_theme": "Cluster 1",
                 "clustering_is_noise": False,
@@ -233,7 +233,7 @@ def test_centroid_point_id_is_stable_and_unique_per_cluster() -> None:
     assert point.point_id != other.point_id
 
     # The human-readable key stays available for tracing.
-    assert point.payload["clustering_centroid_key"] == "centroid:hdbscan:0"
+    assert point.payload["clustering_centroid_key"] == f"centroid:{CLUSTERING_ALGORITHM}:0"
 
 
 @pytest.mark.asyncio

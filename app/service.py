@@ -8,7 +8,7 @@ from typing import Protocol
 
 import numpy as np
 
-from app.clustering import ClusterAssignments, HdbscanClusterer
+from app.clustering import CLUSTERING_ALGORITHM, AgglomerativeClusterer, ClusterAssignments
 from app.config import Settings
 from app.labeling import BedrockClusterLabeler, ClusterTheme
 from app.schemas import ClusterLabelResult
@@ -69,7 +69,7 @@ class ClusterLabelingService:
         labeler: Labeler | None = None,
     ) -> None:
         self._store = store or S3VectorsStoryStore(settings)
-        self._clusterer = clusterer or HdbscanClusterer(settings)
+        self._clusterer = clusterer or AgglomerativeClusterer(settings)
         self._labeler = labeler or BedrockClusterLabeler(settings)
 
     async def aclose(self) -> None:
@@ -167,7 +167,7 @@ class ClusterLabelingService:
                 PointClusteringUpdate(
                     point=point,
                     clustering={
-                        "algorithm": "hdbscan",
+                        "algorithm": CLUSTERING_ALGORITHM,
                         "scope": "full_collection_original_embedding_space",
                         "cluster_id": label,
                         "theme": theme.theme,
@@ -187,7 +187,7 @@ class ClusterLabelingService:
 
 def _noise_payload() -> dict[str, object]:
     return {
-        "algorithm": "hdbscan",
+        "algorithm": CLUSTERING_ALGORITHM,
         "scope": "full_collection_original_embedding_space",
         "cluster_id": -1,
         "theme": "Noise / Outliers",
@@ -211,7 +211,7 @@ def _centroid_point(
     # contract: the same cluster must land on the same key across runs so a
     # centroid is replaced rather than duplicated. The readable key stays in the
     # payload.
-    centroid_key = f"centroid:hdbscan:{cluster_id}"
+    centroid_key = f"centroid:{CLUSTERING_ALGORITHM}:{cluster_id}"
     return CentroidPoint(
         point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, centroid_key)),
         vector=vector,
@@ -223,7 +223,7 @@ def _centroid_point(
             "is_centroid": True,
             **clustering_metadata(
                 {
-                    "algorithm": "hdbscan",
+                    "algorithm": CLUSTERING_ALGORITHM,
                     "scope": "full_collection_original_embedding_space",
                     "centroid_key": centroid_key,
                     "cluster_id": cluster_id,

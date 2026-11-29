@@ -15,9 +15,12 @@ class Settings(BaseSettings):
     vector_list_batch_size: int = 500
     vector_put_batch_size: int = 500
 
-    hdbscan_min_cluster_size: int = 10
-    # None tells hdbscan to fall back to its own default (min_cluster_size).
-    hdbscan_min_samples: int | None = None
+    # Agglomerative clustering (app/clustering.py). Chunks join a topic while their
+    # average cosine distance stays below the threshold; topics with fewer chunks than
+    # the minimum are noise. Both values were chosen on the Feynman evaluation set
+    # (evals/kg_eval), where 0.66 matched the book's chapter structure best.
+    cluster_distance_threshold: float = 0.66
+    cluster_min_size: int = 3
 
     aws_region: str = "us-east-1"
     # Nova Pro, not an OpenAI or Claude model: the GPT-6/GPT-5.6 families and every
@@ -33,7 +36,7 @@ class Settings(BaseSettings):
     # just a cost one; BedrockConverseAPI raises explicitly when it is hit.
     bedrock_labeling_max_tokens: int = 512
 
-    @field_validator("hdbscan_min_samples", "bedrock_labeling_temperature", mode="before")
+    @field_validator("bedrock_labeling_temperature", mode="before")
     @classmethod
     def _blank_env_var_means_default(cls, value: object) -> object:
         """Treat a blank numeric env var (e.g. `KEY=` in .env) as unset.
