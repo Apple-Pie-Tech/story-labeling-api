@@ -43,3 +43,25 @@ Run a labeling job:
 ```bash
 curl -X POST http://localhost:8001/cluster-labels
 ```
+
+## Per-user topic runs
+
+A run rebuilds **one user's** topics from that user's own S3 Vectors index (ADR-0002, ADR-0003):
+
+- `POST /cluster-labels` requires `X-Ingest-User-Id: <canonical UUID>` (400 otherwise). There is no
+  whole-collection run. The function URL is IAM-authorized; data-ingestion calls it with SigV4
+  after each ingest, passing the user id from the verified token.
+- `ClusterLabelingService.run_for_user(user_id)` (`app/service.py`) is the single entry point. It
+  reads, writes and deletes stale centroids only in `index_name(user_id)` (`app/user_index.py`,
+  `user-` + `sha256(user_id)[:32]`, the same rule as the other services). A user with no index yet
+  gets `status: "empty"` and nothing is written.
+- The IAM role can list, get, put and delete vectors on `index/user-*`, and cannot create or list
+  indexes.
+
+Run one user's topics by hand (signed, against the dev function URL):
+
+```bash
+eval "$(aws configure export-credentials --format env)"
+uvx awscurl --service lambda --region us-east-1 -X POST \
+  -H "x-ingest-user-id: <user uuid>" "<story-labeling function URL>cluster-labels"
+```
