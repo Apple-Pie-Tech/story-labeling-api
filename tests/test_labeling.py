@@ -184,3 +184,20 @@ async def test_converse_transport_failure_is_wrapped() -> None:
             messages=[{"role": "user", "content": "x"}],
             response_format={"type": "json_object"},
         )
+
+
+def test_bedrock_client_retries_adaptively_under_throttling(monkeypatch, tmp_path) -> None:
+    """Nova Pro allows 25 requests a minute on this account and a run labels one
+    cluster per request, so throttling is routine. A failed label silently becomes
+    "Cluster N", so the client must back off and retry rather than give up."""
+    # Keep the test off the developer's own AWS profile.
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "credentials"))
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    api = BedrockConverseAPI(region="us-east-1", max_tokens=64)
+
+    retries = api._client.meta.config.retries
+
+    assert retries["mode"] == "adaptive"
+    assert retries["total_max_attempts"] >= 10

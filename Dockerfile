@@ -3,12 +3,11 @@
 # handler function, no application code aware of Lambda at all. The same image
 # runs under `docker run` and under Lambda.
 #
-# x86_64, and for this service that is not just a default: hdbscan publishes no
-# linux-aarch64 wheel (0.8.43 ships macosx, manylinux x86_64, win_amd64 and an
-# sdist), so an arm64 image would have to compile it from source against numpy
-# headers. Graviton would be ~20% cheaper, which is nothing inside the
-# always-free Lambda tier. Nor would arm64 buy a faster cold start: hdbscan is
-# imported lazily in app/clustering.py, so it is not on that path at all.
+# x86_64 for now, matching the other two services. No dependency forces it:
+# hdbscan, which had no linux-aarch64 wheel, was replaced by scikit-learn
+# (ADR-0004), and numpy and scikit-learn both ship aarch64 wheels. The move to
+# arm64 changes this argument and the function's architecture together
+# (ADR-0012).
 ARG LWA_ARCH=x86_64
 FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0-${LWA_ARCH} AS lambda-adapter
 
