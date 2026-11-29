@@ -124,7 +124,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
     clustering = clustering_by_point(store)
     assert clustering["a"] == {
         "algorithm": CLUSTERING_ALGORITHM,
-        "scope": "full_collection_original_embedding_space",
+        "scope": "user_index_original_embedding_space",
         "cluster_id": 0,
         "theme": "Kitchen Stories",
         "description": "Memories around food.",
@@ -132,7 +132,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
     }
     assert clustering["c"] == {
         "algorithm": CLUSTERING_ALGORITHM,
-        "scope": "full_collection_original_embedding_space",
+        "scope": "user_index_original_embedding_space",
         "cluster_id": 1,
         "theme": "Cluster 1",
         "description": None,
@@ -140,7 +140,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
     }
     assert clustering["d"] == {
         "algorithm": CLUSTERING_ALGORITHM,
-        "scope": "full_collection_original_embedding_space",
+        "scope": "user_index_original_embedding_space",
         "cluster_id": -1,
         "theme": "Noise / Outliers",
         "description": None,
@@ -161,7 +161,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
             payload={
                 "is_centroid": True,
                 "clustering_algorithm": CLUSTERING_ALGORITHM,
-                "clustering_scope": "full_collection_original_embedding_space",
+                "clustering_scope": "user_index_original_embedding_space",
                 "clustering_centroid_key": f"centroid:{CLUSTERING_ALGORITHM}:0",
                 "clustering_cluster_id": 0,
                 "clustering_theme": "Kitchen Stories",
@@ -175,7 +175,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
             payload={
                 "is_centroid": True,
                 "clustering_algorithm": CLUSTERING_ALGORITHM,
-                "clustering_scope": "full_collection_original_embedding_space",
+                "clustering_scope": "user_index_original_embedding_space",
                 "clustering_centroid_key": f"centroid:{CLUSTERING_ALGORITHM}:1",
                 "clustering_cluster_id": 1,
                 "clustering_theme": "Cluster 1",

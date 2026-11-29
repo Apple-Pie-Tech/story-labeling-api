@@ -23,6 +23,11 @@ from app.vector_store import (
     clustering_metadata,
 )
 
+# What one run clusters: every chunk in a single user's index, on the original
+# embedding vectors (no dimensionality reduction). Written to each payload so a
+# reader can tell how a topic was formed.
+CLUSTERING_SCOPE = "user_index_original_embedding_space"
+
 
 class Clusterer(Protocol):
     def cluster(self, points: list[StoryPoint]) -> ClusterAssignments: ...
@@ -168,7 +173,7 @@ class ClusterLabelingService:
                     point=point,
                     clustering={
                         "algorithm": CLUSTERING_ALGORITHM,
-                        "scope": "full_collection_original_embedding_space",
+                        "scope": CLUSTERING_SCOPE,
                         "cluster_id": label,
                         "theme": theme.theme,
                         "description": theme.description,
@@ -188,7 +193,7 @@ class ClusterLabelingService:
 def _noise_payload() -> dict[str, object]:
     return {
         "algorithm": CLUSTERING_ALGORITHM,
-        "scope": "full_collection_original_embedding_space",
+        "scope": CLUSTERING_SCOPE,
         "cluster_id": -1,
         "theme": "Noise / Outliers",
         "description": None,
@@ -224,7 +229,7 @@ def _centroid_point(
             **clustering_metadata(
                 {
                     "algorithm": CLUSTERING_ALGORITHM,
-                    "scope": "full_collection_original_embedding_space",
+                    "scope": CLUSTERING_SCOPE,
                     "centroid_key": centroid_key,
                     "cluster_id": cluster_id,
                     "theme": theme.theme,
