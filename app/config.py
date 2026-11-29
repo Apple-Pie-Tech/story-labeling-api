@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     # Changing the function's memory changes this. evals/kg_eval/README.md,
     # "Chunk ceiling".
     clustering_chunk_ceiling: int = 7500
+    # A new topic keeps an old topic's name, with no model call, when the
+    # Jaccard overlap of their chunk keys is at least this (ADR-0007). 0.8 was
+    # confirmed by the incremental replay of the Feynman set
+    # (evals/kg_eval/README.md, "Name reuse").
+    topic_name_reuse_jaccard: float = 0.8
 
     # Where the queue consumer moves a message whose user id is not a UUID
     # (app/queue_handler.py). Set by Terraform; unset locally.

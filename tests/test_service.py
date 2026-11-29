@@ -371,3 +371,89 @@ async def test_a_run_at_the_chunk_ceiling_still_clusters() -> None:
     result = await service.run_for_user(USER_ID)
 
     assert result.status == "completed"
+
+
+class CountingLabeler:
+    def __init__(self) -> None:
+        self.calls: list[int] = []
+
+    async def label_cluster(self, cluster_id: int, points: list[StoryPoint]) -> ClusterTheme:
+        self.calls.append(cluster_id)
+        return ClusterTheme(theme=f"Fresh {cluster_id}", description="New name.")
+
+
+def labelled_points() -> list[StoryPoint]:
+    """Points as the previous run left them: two named topics and one noise point."""
+
+    def labelled(key: str, cluster_id: int, theme: str) -> StoryPoint:
+        return StoryPoint(
+            point_id=key,
+            vector=[float(ord(key)), 1.0],
+            text=key,
+            payload={
+                "user_id": USER_ID,
+                "clustering_cluster_id": cluster_id,
+                "clustering_theme": theme,
+                "clustering_description": f"About {theme}.",
+                "clustering_is_noise": cluster_id == -1,
+            },
+        )
+
+    return [
+        labelled("a", 0, "Safecracking"),
+        labelled("b", 0, "Safecracking"),
+        labelled("c", 0, "Safecracking"),
+        labelled("x", 1, "Brazil Samba"),
+        labelled("y", 1, "Brazil Samba"),
+        labelled("z", 1, "Brazil Samba"),
+        labelled("n", -1, "Noise / Outliers"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_rerunning_an_unchanged_user_makes_no_naming_call_and_keeps_every_name() -> None:
+    store = FakeStore(labelled_points())
+    labeler = CountingLabeler()
+    # The clusterer may renumber topics between runs; names follow members, not ids.
+    service = ClusterLabelingService(
+        Settings(),
+        store=store,
+        clusterer=FakeClusterer(labels=[1, 1, 1, 0, 0, 0, -1]),
+        labeler=labeler,
+    )
+
+    result = await service.run_for_user(USER_ID)
+
+    assert labeler.calls == []
+    assert (result.named, result.reused) == (0, 2)
+    clustering = clustering_by_point(store)
+    assert clustering["a"]["theme"] == "Safecracking"
+    assert clustering["a"]["description"] == "About Safecracking."
+    assert clustering["x"]["theme"] == "Brazil Samba"
+    assert {c.payload["clustering_theme"] for c in store.centroids or []} == {
+        "Safecracking",
+        "Brazil Samba",
+    }
+
+
+@pytest.mark.asyncio
+async def test_only_a_topic_that_changed_past_the_threshold_is_named() -> None:
+    store = FakeStore(labelled_points())
+    labeler = CountingLabeler()
+    # "c" and the noise point move to the samba topic: safecracking keeps 2 of
+    # 3 members (0.67), samba keeps 3 of 5 (0.6). At a 0.65 threshold only
+    # safecracking keeps its name.
+    service = ClusterLabelingService(
+        Settings(topic_name_reuse_jaccard=0.65),
+        store=store,
+        clusterer=FakeClusterer(labels=[0, 0, 1, 1, 1, 1, 1]),
+        labeler=labeler,
+    )
+
+    result = await service.run_for_user(USER_ID)
+
+    assert labeler.calls == [1]
+    assert (result.named, result.reused) == (1, 1)
+    clustering = clustering_by_point(store)
+    assert clustering["a"]["theme"] == "Safecracking"
+    assert clustering["x"]["theme"] == "Fresh 1"
