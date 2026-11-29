@@ -12,6 +12,7 @@ from app.vector_store import (
     PointClusteringUpdate,
     S3VectorsStoryStore,
     StoryPoint,
+    VectorIndexNotFoundError,
     VectorStoreConfigurationError,
     VectorStoreError,
     clustering_metadata,
@@ -39,6 +40,7 @@ class FakeS3Vectors:
         self.list_calls: list[dict[str, Any]] = []
         self.puts: list[list[dict[str, Any]]] = []
         self.deletes: list[list[str]] = []
+        self.index_names: list[str] = []
         self.closed = 0
 
     def list_vectors(self, **kwargs: Any) -> dict[str, Any]:
@@ -52,12 +54,14 @@ class FakeS3Vectors:
         return page
 
     def put_vectors(self, **kwargs: Any) -> dict[str, Any]:
+        self.index_names.append(kwargs["indexName"])
         if self.put_error is not None:
             raise self.put_error
         self.puts.append(kwargs["vectors"])
         return {}
 
     def delete_vectors(self, **kwargs: Any) -> dict[str, Any]:
+        self.index_names.append(kwargs["indexName"])
         self.deletes.append(kwargs["keys"])
         return {}
 
@@ -69,10 +73,20 @@ class FakeS3Vectors:
         return [vector for batch in self.puts for vector in batch]
 
 
+INDEX = "user-d14581b9f6c0f42d3050e80d04d7cdc7"
+
+
+class FakeClientError(Exception):
+    """Shaped like botocore's ClientError: the error code is in `response`."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.response = {"Error": {"Code": code, "Message": code}}
+
+
 def make_settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = {
         "s3_vector_bucket": "applepie-vectors",
-        "s3_vector_index": "apple-pie-story-chunks",
         "aws_region": "us-east-1",
         "vector_list_batch_size": 2,
         "vector_put_batch_size": 2,
@@ -128,7 +142,7 @@ async def test_load_points_paginates_and_skips_unusable_records() -> None:
     )
     store = S3VectorsStoryStore(make_settings(), client=client)
 
-    loaded = await store.load_points()
+    loaded = await store.load_points(INDEX)
 
     assert loaded.points_read == 5
     assert [point.point_id for point in loaded.valid_points] == ["input-1:0", "input-1:2"]
@@ -155,7 +169,7 @@ async def test_load_points_collects_existing_centroid_keys() -> None:
     )
     store = S3VectorsStoryStore(make_settings(), client=client)
 
-    loaded = await store.load_points()
+    loaded = await store.load_points(INDEX)
 
     assert loaded.centroid_keys == ("centroid-key-0", "centroid-key-1")
     assert [point.point_id for point in loaded.valid_points] == ["input-1:0"]
@@ -167,7 +181,7 @@ async def test_load_points_wraps_transport_failures() -> None:
     store = S3VectorsStoryStore(make_settings(), client=client)
 
     with pytest.raises(VectorStoreError, match="list_vectors failed"):
-        await store.load_points()
+        await store.load_points(INDEX)
 
 
 @pytest.mark.asyncio
@@ -181,6 +195,7 @@ async def test_save_clustering_payloads_resends_vector_and_existing_metadata() -
     store = S3VectorsStoryStore(make_settings(), client=client)
 
     updated = await store.save_clustering_payloads(
+        INDEX,
         [
             PointClusteringUpdate(
                 point=story_point(),
@@ -224,6 +239,7 @@ async def test_a_relabelled_point_does_not_keep_the_previous_runs_keys() -> None
     )
 
     await store.save_clustering_payloads(
+        INDEX,
         [
             PointClusteringUpdate(
                 point=stale,
@@ -248,6 +264,7 @@ async def test_no_metadata_value_is_a_nested_object() -> None:
     store = S3VectorsStoryStore(make_settings(), client=client)
 
     await store.save_clustering_payloads(
+        INDEX,
         [
             PointClusteringUpdate(
                 point=story_point(),
@@ -267,6 +284,7 @@ async def test_a_nested_payload_is_rejected_with_a_readable_error() -> None:
 
     with pytest.raises(VectorStoreError, match="nested object"):
         await store.replace_centroid_points(
+        INDEX,
             [
                 CentroidPoint(
                     point_id="centroid-key-0",
@@ -285,6 +303,7 @@ async def test_oversized_filterable_metadata_names_the_limit() -> None:
 
     with pytest.raises(VectorStoreError, match="2048-byte"):
         await store.save_clustering_payloads(
+        INDEX,
             [
                 PointClusteringUpdate(
                     point=story_point(),
@@ -301,6 +320,7 @@ async def test_a_long_description_does_not_breach_the_cap() -> None:
     store = S3VectorsStoryStore(make_settings(), client=client)
 
     await store.save_clustering_payloads(
+        INDEX,
         [
             PointClusteringUpdate(
                 point=story_point(),
@@ -325,7 +345,7 @@ async def test_writes_are_split_across_put_vectors_calls() -> None:
         for index in range(5)
     ]
 
-    updated = await store.save_clustering_payloads(updates)
+    updated = await store.save_clustering_payloads(INDEX, updates)
 
     assert updated == 5
     assert [len(batch) for batch in client.puts] == [2, 2, 1]
@@ -351,6 +371,7 @@ async def test_replace_centroid_points_deletes_only_the_stale_ones() -> None:
     store = S3VectorsStoryStore(make_settings(), client=client)
 
     updated = await store.replace_centroid_points(
+        INDEX,
         [
             CentroidPoint(
                 point_id="centroid-key-0",
@@ -374,6 +395,7 @@ async def test_replace_centroid_points_with_no_clusters_still_clears_stale_ones(
     store = S3VectorsStoryStore(make_settings(), client=client)
 
     updated = await store.replace_centroid_points(
+        INDEX,
         [], existing_centroid_keys=("centroid-key-0",)
     )
 
@@ -388,6 +410,7 @@ async def test_no_delete_call_is_made_when_nothing_is_stale() -> None:
     store = S3VectorsStoryStore(make_settings(), client=client)
 
     await store.replace_centroid_points(
+        INDEX,
         [
             CentroidPoint(
                 point_id="centroid-key-0",
@@ -408,6 +431,7 @@ async def test_put_failures_are_wrapped() -> None:
 
     with pytest.raises(VectorStoreError, match="put_vectors failed"):
         await store.save_clustering_payloads(
+        INDEX,
             [PointClusteringUpdate(point=story_point(), clustering={"cluster_id": 0})]
         )
 
@@ -440,3 +464,39 @@ def test_text_and_description_are_declared_non_filterable() -> None:
     assert "text" in NON_FILTERABLE_METADATA_KEYS
     assert "clustering_description" in NON_FILTERABLE_METADATA_KEYS
     assert len(NON_FILTERABLE_METADATA_KEYS) <= 10
+
+
+@pytest.mark.asyncio
+async def test_every_call_reads_and_writes_only_the_named_index() -> None:
+    client = FakeS3Vectors(pages=[[record("a", [0.1, 0.2], {"text": "x", "is_centroid": True})]])
+    store = S3VectorsStoryStore(make_settings(), client=client)
+
+    loaded = await store.load_points(INDEX)
+    await store.save_clustering_payloads(
+        INDEX, [PointClusteringUpdate(point=story_point(), clustering={"theme": "T"})]
+    )
+    await store.replace_centroid_points(INDEX, [], existing_centroid_keys=loaded.centroid_keys)
+
+    assert {call["indexName"] for call in client.list_calls} == {INDEX}
+    assert set(client.index_names) == {INDEX}
+    assert client.deletes == [["a"]]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_index_is_reported_as_not_found() -> None:
+    """A user with no recordings has no index; the service treats it as empty."""
+    client = FakeS3Vectors(list_error=FakeClientError("NotFoundException"))
+    store = S3VectorsStoryStore(make_settings(), client=client)
+
+    with pytest.raises(VectorIndexNotFoundError):
+        await store.load_points(INDEX)
+
+
+@pytest.mark.asyncio
+async def test_an_index_name_that_is_not_a_users_is_refused() -> None:
+    client = FakeS3Vectors()
+    store = S3VectorsStoryStore(make_settings(), client=client)
+
+    with pytest.raises(VectorStoreError, match="user index"):
+        await store.load_points("apple-pie-story-chunks")
+    assert client.list_calls == []
