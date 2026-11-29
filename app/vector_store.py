@@ -269,7 +269,7 @@ class S3VectorsStoryStore:
         existing_centroid_keys: Sequence[str] = (),
         owner_user_id: str,
     ) -> int:
-        """Write this run's centroids and delete any the last run left behind.
+        """Write this run's centroids, then delete any the last run left behind.
 
         Each centroid is stamped with `owner_user_id`, as ingest stamps each
         chunk: data-provision-api drops any point not owned by the caller.
@@ -281,10 +281,6 @@ class S3VectorsStoryStore:
         """
         written_keys = {centroid.point_id for centroid in centroids}
         stale_keys = [key for key in existing_centroid_keys if key not in written_keys]
-        await self._delete(index, stale_keys)
-
-        if not centroids:
-            return 0
 
         vectors = [
             {
@@ -297,6 +293,9 @@ class S3VectorsStoryStore:
             for centroid in centroids
         ]
         await self._put(index, vectors)
+        # Last (ADR-0007): a run that fails before this point leaves the old
+        # centroids in place, never a map with its topic centres missing.
+        await self._delete(index, stale_keys)
         return len(vectors)
 
     async def _put(self, index: str, vectors: list[dict[str, Any]]) -> None:

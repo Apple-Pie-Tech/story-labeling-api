@@ -167,6 +167,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
             point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"centroid:{CLUSTERING_ALGORITHM}:0")),
             vector=[0.15000000596046448, 0.25],
             payload={
+                "related_centroid_keys": [centroid_key(1)],
                 "is_centroid": True,
                 "clustering_algorithm": CLUSTERING_ALGORITHM,
                 "clustering_scope": "user_index_original_embedding_space",
@@ -181,6 +182,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
             point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"centroid:{CLUSTERING_ALGORITHM}:1")),
             vector=[9.0, 9.100000381469727],
             payload={
+                "related_centroid_keys": [centroid_key(0)],
                 "is_centroid": True,
                 "clustering_algorithm": CLUSTERING_ALGORITHM,
                 "clustering_scope": "user_index_original_embedding_space",
@@ -371,3 +373,175 @@ async def test_a_run_at_the_chunk_ceiling_still_clusters() -> None:
     result = await service.run_for_user(USER_ID)
 
     assert result.status == "completed"
+
+
+class CountingLabeler:
+    def __init__(self) -> None:
+        self.calls: list[int] = []
+
+    async def label_cluster(self, cluster_id: int, points: list[StoryPoint]) -> ClusterTheme:
+        self.calls.append(cluster_id)
+        return ClusterTheme(theme=f"Fresh {cluster_id}", description="New name.")
+
+
+def labelled_points() -> list[StoryPoint]:
+    """Points as the previous run left them: two named topics and one noise point."""
+
+    def labelled(key: str, cluster_id: int, theme: str) -> StoryPoint:
+        return StoryPoint(
+            point_id=key,
+            vector=[float(ord(key)), 1.0],
+            text=key,
+            payload={
+                "user_id": USER_ID,
+                "clustering_cluster_id": cluster_id,
+                "clustering_theme": theme,
+                "clustering_description": f"About {theme}.",
+                "clustering_is_noise": cluster_id == -1,
+            },
+        )
+
+    return [
+        labelled("a", 0, "Safecracking"),
+        labelled("b", 0, "Safecracking"),
+        labelled("c", 0, "Safecracking"),
+        labelled("x", 1, "Brazil Samba"),
+        labelled("y", 1, "Brazil Samba"),
+        labelled("z", 1, "Brazil Samba"),
+        labelled("n", -1, "Noise / Outliers"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_rerunning_an_unchanged_user_makes_no_naming_call_and_keeps_every_name() -> None:
+    store = FakeStore(labelled_points())
+    labeler = CountingLabeler()
+    # The clusterer may renumber topics between runs; names follow members, not ids.
+    service = ClusterLabelingService(
+        Settings(),
+        store=store,
+        clusterer=FakeClusterer(labels=[1, 1, 1, 0, 0, 0, -1]),
+        labeler=labeler,
+    )
+
+    result = await service.run_for_user(USER_ID)
+
+    assert labeler.calls == []
+    assert (result.named, result.reused) == (0, 2)
+    clustering = clustering_by_point(store)
+    assert clustering["a"]["theme"] == "Safecracking"
+    assert clustering["a"]["description"] == "About Safecracking."
+    assert clustering["x"]["theme"] == "Brazil Samba"
+    assert {c.payload["clustering_theme"] for c in store.centroids or []} == {
+        "Safecracking",
+        "Brazil Samba",
+    }
+
+
+@pytest.mark.asyncio
+async def test_only_a_topic_that_changed_past_the_threshold_is_named() -> None:
+    store = FakeStore(labelled_points())
+    labeler = CountingLabeler()
+    # "c" and the noise point move to the samba topic: safecracking keeps 2 of
+    # 3 members (0.67), samba keeps 3 of 5 (0.6). At a 0.65 threshold only
+    # safecracking keeps its name.
+    service = ClusterLabelingService(
+        Settings(topic_name_reuse_jaccard=0.65),
+        store=store,
+        clusterer=FakeClusterer(labels=[0, 0, 1, 1, 1, 1, 1]),
+        labeler=labeler,
+    )
+
+    result = await service.run_for_user(USER_ID)
+
+    assert labeler.calls == [1]
+    assert (result.named, result.reused) == (1, 1)
+    clustering = clustering_by_point(store)
+    assert clustering["a"]["theme"] == "Safecracking"
+    assert clustering["x"]["theme"] == "Fresh 1"
+
+
+def centroid_key(cluster_id: int) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"centroid:{CLUSTERING_ALGORITHM}:{cluster_id}"))
+
+
+@pytest.mark.asyncio
+async def test_each_centroid_links_to_its_nearest_topic_by_cosine() -> None:
+    points = [
+        StoryPoint(point_id=f"p{i}", vector=vector, text="t", payload={})
+        for i, vector in enumerate([[1.0, 0.0], [1.0, 0.0], [0.9, 0.1], [0.9, 0.1], [0.0, 1.0]])
+    ]
+    store = FakeStore(points)
+    service = ClusterLabelingService(
+        Settings(),
+        store=store,
+        clusterer=FakeClusterer(labels=[0, 0, 1, 1, 2]),
+        labeler=CountingLabeler(),
+    )
+
+    await service.run_for_user(USER_ID)
+
+    links = {c.point_id: c.payload["related_centroid_keys"] for c in store.centroids or []}
+    assert links == {
+        centroid_key(0): [centroid_key(1)],
+        centroid_key(1): [centroid_key(0)],
+        centroid_key(2): [centroid_key(1)],
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_single_topic_has_no_link() -> None:
+    store = FakeStore(make_points()[:3])
+    service = ClusterLabelingService(
+        Settings(),
+        store=store,
+        clusterer=FakeClusterer(labels=[0, 0, 0]),
+        labeler=CountingLabeler(),
+    )
+
+    await service.run_for_user(USER_ID)
+
+    assert "related_centroid_keys" not in (store.centroids or [])[0].payload
+
+
+# The longest name Nova Pro gave any Feynman topic across the eval label runs
+# (evals/kg_eval/runs/*/labels-*.json), 45 bytes.
+LONGEST_REAL_LABEL = "Psychiatric evaluations during military draft"
+
+
+@pytest.mark.asyncio
+async def test_a_centroid_with_the_longest_real_label_fits_the_filterable_metadata_cap() -> None:
+    """S3 Vectors caps filterable metadata at 2048 bytes per vector (ADR-0008)."""
+    from app.links import RELATED_TOPIC_LIMIT
+    from app.service import _centroid_point
+    from app.vector_store import (
+        MAX_FILTERABLE_METADATA_BYTES,
+        NON_FILTERABLE_METADATA_KEYS,
+        S3VectorsStoryStore,
+    )
+
+    class Client:
+        def put_vectors(self, **kwargs: object) -> dict[str, object]:
+            self.vectors = kwargs["vectors"]
+            return {}
+
+        def delete_vectors(self, **kwargs: object) -> dict[str, object]:
+            return {}
+
+    centroid = _centroid_point(
+        9999,
+        [0.1, 0.2],
+        ClusterTheme(theme=LONGEST_REAL_LABEL, description="x" * 2000),
+        related_keys=[centroid_key(n) for n in range(RELATED_TOPIC_LIMIT)],
+    )
+    client = Client()
+    store = S3VectorsStoryStore(Settings(s3_vector_bucket="bucket"), client=client)
+
+    # Raises VectorStoreError when the filterable part breaches the cap.
+    await store.replace_centroid_points(USER_INDEX, [centroid], owner_user_id=USER_ID)
+
+    metadata = client.vectors[0]["metadata"]
+    filterable = {k: v for k, v in metadata.items() if k not in NON_FILTERABLE_METADATA_KEYS}
+    size = len(json.dumps(filterable, separators=(",", ":")).encode())
+    assert size < MAX_FILTERABLE_METADATA_BYTES // 2
+    assert metadata["related_centroid_keys"] == [centroid_key(0)]

@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     # Changing the function's memory changes this. evals/kg_eval/README.md,
     # "Chunk ceiling".
     clustering_chunk_ceiling: int = 7500
+    # A new topic keeps an old topic's name, with no model call, when the
+    # Jaccard overlap of their chunk keys is at least this (ADR-0007). 0.8 was
+    # confirmed by the incremental replay of the Feynman set
+    # (evals/kg_eval/README.md, "Name reuse").
+    topic_name_reuse_jaccard: float = 0.8
 
     # Where the queue consumer moves a message whose user id is not a UUID
     # (app/queue_handler.py). Set by Terraform; unset locally.
@@ -41,7 +46,12 @@ class Settings(BaseSettings):
     # "not available for this account" when invoked, and Claude additionally needs
     # the Anthropic use-case form. Nova Pro was verified to return bare, parseable
     # JSON for both of this stack's prompts.
-    bedrock_labeling_model: str = "amazon.nova-pro-v1:0"
+    #
+    # The US cross-region inference profile, not the in-region model: twice the
+    # in-region quota (ADR-0007). Bedrock may run a call in us-east-1, us-east-2
+    # or us-west-2, so chunk text sent for naming can be processed in any of
+    # them. The labeling role allows the profile and those three model ARNs.
+    bedrock_labeling_model: str = "us.amazon.nova-pro-v1:0"
     # None omits the `temperature` parameter from the call entirely, which some
     # model families require - they reject any explicit value, including the default.
     bedrock_labeling_temperature: float | None = 0.1

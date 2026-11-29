@@ -75,3 +75,29 @@ eval "$(aws configure export-credentials --format env)"
 uvx awscurl --service lambda --region us-east-1 -X POST \
   -H "x-ingest-user-id: <user uuid>" "<story-labeling function URL>cluster-labels"
 ```
+
+## Topic names and links
+
+- **Names are reused by overlap (ADR-0007).** A run reads the previous run's topics off the points
+  (`clustering_cluster_id`, `clustering_theme`, `clustering_description`), clusters, then matches new
+  topics to old ones one to one by the Jaccard overlap of their chunk keys (`app/naming.py`). At
+  `TOPIC_NAME_REUSE_JACCARD` (0.8) or above the old name and description are kept with no model call;
+  only unmatched topics are named. A placeholder `Cluster N` (naming failed) is never kept. Re-running
+  an unchanged user makes no naming call. The result and the `topic_run_finished` log line report
+  `named` (model calls) and `reused`. The threshold comes from an incremental replay of the Feynman
+  set (`evals/kg_eval/README.md`, "Name reuse").
+- **Write order.** Points, then centroids, then the delete of stale centroids, last.
+- **Links (ADR-0008).** Each centroid carries `related_centroid_keys`: the S3 Vectors keys of its
+  nearest other centroids by cosine in the same run (`app/links.py`, `RELATED_TOPIC_LIMIT` = 1), so
+  a link never leaves the user's index. A lone topic has no key. data-provision-api draws the links.
+  A test keeps a centroid's filterable metadata under the 2048-byte cap (424 bytes with the longest
+  real label).
+
+## Data flow: US cross-region naming
+
+Topics are named with the Bedrock **US cross-region inference profile** `us.amazon.nova-pro-v1:0`
+(`BEDROCK_LABELING_MODEL`), which has twice the in-region Nova Pro quota. Bedrock routes each call to
+**us-east-1, us-east-2 or us-west-2**, so the chunk text sent for naming (up to 8 samples of 700
+characters per topic) may be processed in any of those regions. Nothing is stored there. The labeling
+role allows `bedrock:InvokeModel` on the profile and on the Nova Pro model in each of the three regions
+(infrastructure `aws/iam.tf`, `aws_iam_role_policy.story_labeling`).

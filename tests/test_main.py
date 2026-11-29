@@ -75,6 +75,8 @@ def test_cluster_labels_returns_expected_contract() -> None:
         "clusters_found": 2,
         "noise_points": 1,
         "points_updated": 6,
+        "named": 0,
+        "reused": 0,
     }
 
 
