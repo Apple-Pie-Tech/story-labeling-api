@@ -2,8 +2,10 @@
 
 data-ingestion sends `{user_id, input_id}` to an SQS FIFO queue grouped by
 user id, so SQS never hands out two batches holding the same user at once and
-a user's runs never overlap. A batch can hold several recordings by the same
-user; they are coalesced, because one run rebuilds that user's whole map.
+a user's runs never overlap. The event-source mapping's batch size is 1, so a
+batch is one message and one run: several users' runs in one invocation could
+add up past the 900 s timeout. The coalescing below (one run per user, however
+many of their recordings a batch holds) still holds for any batch size.
 
 The Lambda Web Adapter posts each batch to /events and returns the response
 body as the invocation result, and Lambda treats any HTTP status as success.
