@@ -47,6 +47,7 @@ class StoryStore(Protocol):
         centroids: Sequence[CentroidPoint],
         *,
         existing_centroid_keys: Sequence[str] = (),
+        owner_user_id: str,
     ) -> int: ...
 
     async def aclose(self) -> None: ...
@@ -113,6 +114,7 @@ class ClusterLabelingService:
             index,
             write_set.centroid_points,
             existing_centroid_keys=loaded.centroid_keys,
+            owner_user_id=user_id,
         )
 
         return ClusterLabelResult(

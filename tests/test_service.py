@@ -53,8 +53,10 @@ class FakeStore:
         centroids: list[CentroidPoint],
         *,
         existing_centroid_keys: tuple[str, ...] = (),
+        owner_user_id: str,
     ) -> int:
         self.indexes.append(index)
+        self.owner_user_id = owner_user_id
         self.centroids = centroids
         self.existing_centroid_keys = tuple(existing_centroid_keys)
         return len(centroids)
@@ -287,3 +289,19 @@ async def test_a_non_uuid_user_id_is_refused_before_any_read() -> None:
     with pytest.raises(ValueError):
         await service.run_for_user("user-123")
     assert store.indexes == []
+
+
+@pytest.mark.asyncio
+async def test_centroids_are_written_as_owned_by_the_runs_user() -> None:
+    """data-provision-api drops any point not owned by the caller, centroids too."""
+    store = FakeStore(make_points())
+    service = ClusterLabelingService(
+        Settings(),
+        store=store,
+        clusterer=FakeClusterer(labels=[0, 0, 1, -1]),
+        labeler=FakeLabeler(),
+    )
+
+    await service.run_for_user(USER_ID)
+
+    assert store.owner_user_id == USER_ID

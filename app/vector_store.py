@@ -247,8 +247,12 @@ class S3VectorsStoryStore:
         centroids: Sequence[CentroidPoint],
         *,
         existing_centroid_keys: Sequence[str] = (),
+        owner_user_id: str,
     ) -> int:
         """Write this run's centroids and delete any the last run left behind.
+
+        Each centroid is stamped with `owner_user_id`, as ingest stamps each
+        chunk: data-provision-api drops any point not owned by the caller.
 
         Qdrant deleted centroids with a filter on `is_centroid`. DeleteVectors
         has no filter, so the keys come from the read pass; only centroids this
@@ -266,7 +270,9 @@ class S3VectorsStoryStore:
             {
                 "key": centroid.point_id,
                 "data": {"float32": [float(value) for value in centroid.vector]},
-                "metadata": _validated_metadata(dict(centroid.payload), centroid.point_id),
+                "metadata": _validated_metadata(
+                    {**centroid.payload, "user_id": owner_user_id}, centroid.point_id
+                ),
             }
             for centroid in centroids
         ]

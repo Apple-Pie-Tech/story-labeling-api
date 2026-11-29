@@ -74,6 +74,7 @@ class FakeS3Vectors:
 
 
 INDEX = "user-d14581b9f6c0f42d3050e80d04d7cdc7"
+OWNER = "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41"
 
 
 class FakeClientError(Exception):
@@ -291,7 +292,8 @@ async def test_a_nested_payload_is_rejected_with_a_readable_error() -> None:
                     vector=[0.1, 0.2],
                     payload={"is_centroid": True, "clustering": {"cluster_id": 0}},
                 )
-            ]
+            ],
+            owner_user_id=OWNER,
         )
 
 
@@ -380,6 +382,7 @@ async def test_replace_centroid_points_deletes_only_the_stale_ones() -> None:
             )
         ],
         existing_centroid_keys=("centroid-key-0", "centroid-key-1", "centroid-key-2"),
+        owner_user_id=OWNER,
     )
 
     assert updated == 1
@@ -396,7 +399,7 @@ async def test_replace_centroid_points_with_no_clusters_still_clears_stale_ones(
 
     updated = await store.replace_centroid_points(
         INDEX,
-        [], existing_centroid_keys=("centroid-key-0",)
+        [], existing_centroid_keys=("centroid-key-0",), owner_user_id=OWNER
     )
 
     assert updated == 0
@@ -419,6 +422,7 @@ async def test_no_delete_call_is_made_when_nothing_is_stale() -> None:
             )
         ],
         existing_centroid_keys=("centroid-key-0",),
+        owner_user_id=OWNER,
     )
 
     assert client.deletes == []
@@ -475,7 +479,9 @@ async def test_every_call_reads_and_writes_only_the_named_index() -> None:
     await store.save_clustering_payloads(
         INDEX, [PointClusteringUpdate(point=story_point(), clustering={"theme": "T"})]
     )
-    await store.replace_centroid_points(INDEX, [], existing_centroid_keys=loaded.centroid_keys)
+    await store.replace_centroid_points(
+        INDEX, [], existing_centroid_keys=loaded.centroid_keys, owner_user_id=OWNER
+    )
 
     assert {call["indexName"] for call in client.list_calls} == {INDEX}
     assert set(client.index_names) == {INDEX}
@@ -500,3 +506,14 @@ async def test_an_index_name_that_is_not_a_users_is_refused() -> None:
     with pytest.raises(VectorStoreError, match="user index"):
         await store.load_points("apple-pie-story-chunks")
     assert client.list_calls == []
+
+
+@pytest.mark.asyncio
+async def test_written_centroids_carry_the_owners_user_id() -> None:
+    client = FakeS3Vectors()
+    store = S3VectorsStoryStore(make_settings(), client=client)
+    centroid = CentroidPoint(point_id="c0", vector=[0.1, 0.2], payload={"is_centroid": True})
+
+    await store.replace_centroid_points(INDEX, [centroid], owner_user_id="owner-uuid")
+
+    assert client.put_vectors_flat[0]["metadata"] == {"is_centroid": True, "user_id": "owner-uuid"}
