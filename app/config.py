@@ -24,9 +24,12 @@ class Settings(BaseSettings):
     # The most keys (chunks plus centroids) one run will cluster. Clustering
     # memory grows with the square of the chunk count, so past this the run
     # stops before reading any vector, logs `clustering_ceiling_exceeded` and
-    # is not retried (ADR-0006). Measured on the dev Lambda, see
-    # evals/kg_eval/README.md ("Chunk ceiling").
-    clustering_chunk_ceiling: int = 5000
+    # is not retried (ADR-0006). Measured on the dev Lambda at 2048 MB: 525 MB
+    # at 2.5k chunks, 893 MB at 5k, 1789 MB at 10k, out of memory at 12k
+    # (fitted limit about 11.3k). 7,500 is about 70% of that, rounded down.
+    # Changing the function's memory changes this. evals/kg_eval/README.md,
+    # "Chunk ceiling".
+    clustering_chunk_ceiling: int = 7500
 
     # Where the queue consumer moves a message whose user id is not a UUID
     # (app/queue_handler.py). Set by Terraform; unset locally.
