@@ -305,3 +305,20 @@ async def test_centroids_are_written_as_owned_by_the_runs_user() -> None:
     await service.run_for_user(USER_ID)
 
     assert store.owner_user_id == USER_ID
+
+
+@pytest.mark.asyncio
+async def test_a_user_with_fewer_chunks_than_one_topic_needs_gets_an_empty_run() -> None:
+    # On the queue path an error here would be retried three times and then
+    # dead-lettered, for a user who simply has not recorded enough yet.
+    store = FakeStore(make_points()[:2])
+    labeler = FakeLabeler()
+    service = ClusterLabelingService(Settings(cluster_min_size=3), store=store, labeler=labeler)
+
+    result = await service.run_for_user(USER_ID)
+
+    assert result.status == "empty"
+    assert result.points_read == 2
+    assert result.clusters_found == 0
+    assert store.updates is None
+    assert store.centroids is None

@@ -73,6 +73,7 @@ class ClusterLabelingService:
         clusterer: Clusterer | None = None,
         labeler: Labeler | None = None,
     ) -> None:
+        self._min_topic_size = max(settings.cluster_min_size, 2)
         self._store = store or S3VectorsStoryStore(settings)
         self._clusterer = clusterer or AgglomerativeClusterer(settings)
         self._labeler = labeler or BedrockClusterLabeler(settings)
@@ -101,14 +102,12 @@ class ClusterLabelingService:
         try:
             loaded = await self._store.load_points(index)
         except VectorIndexNotFoundError:
-            return ClusterLabelResult(
-                status="empty",
-                points_read=0,
-                points_clustered=0,
-                clusters_found=0,
-                noise_points=0,
-                points_updated=0,
-            )
+            return _empty_result(points_read=0)
+
+        # Too few chunks for even one topic is "nothing to do yet", not an
+        # error: on the queue path an error is retried and then dead-lettered.
+        if len(loaded.valid_points) < self._min_topic_size:
+            return _empty_result(points_read=loaded.points_read)
 
         assignments = self._clusterer.cluster(loaded.valid_points)
         write_set = await self._build_write_set(loaded.valid_points, assignments.labels)
@@ -188,6 +187,17 @@ class ClusterLabelingService:
         ]
 
         return ClusterWriteSet(point_updates=updates, centroid_points=centroid_points)
+
+
+def _empty_result(*, points_read: int) -> ClusterLabelResult:
+    return ClusterLabelResult(
+        status="empty",
+        points_read=points_read,
+        points_clustered=0,
+        clusters_found=0,
+        noise_points=0,
+        points_updated=0,
+    )
 
 
 def _noise_payload() -> dict[str, object]:
