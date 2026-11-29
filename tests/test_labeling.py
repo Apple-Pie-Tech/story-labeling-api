@@ -52,7 +52,7 @@ async def test_label_cluster_parses_json_theme() -> None:
 
     assert theme.theme == "Kitchen Stories"
     assert theme.description == "Food memories."
-    assert api.calls[0]["model"] == "amazon.nova-pro-v1:0"
+    assert api.calls[0]["model"] == "us.amazon.nova-pro-v1:0"
     assert api.calls[0]["temperature"] == 0.1
 
 

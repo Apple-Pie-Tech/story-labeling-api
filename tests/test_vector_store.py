@@ -41,6 +41,7 @@ class FakeS3Vectors:
         self.puts: list[list[dict[str, Any]]] = []
         self.deletes: list[list[str]] = []
         self.index_names: list[str] = []
+        self.operations: list[str] = []
         self.closed = 0
 
     def list_vectors(self, **kwargs: Any) -> dict[str, Any]:
@@ -58,11 +59,13 @@ class FakeS3Vectors:
         if self.put_error is not None:
             raise self.put_error
         self.puts.append(kwargs["vectors"])
+        self.operations.append("put")
         return {}
 
     def delete_vectors(self, **kwargs: Any) -> dict[str, Any]:
         self.index_names.append(kwargs["indexName"])
         self.deletes.append(kwargs["keys"])
+        self.operations.append("delete")
         return {}
 
     def close(self) -> None:
@@ -389,6 +392,23 @@ async def test_replace_centroid_points_deletes_only_the_stale_ones() -> None:
     assert client.deletes == [["centroid-key-1", "centroid-key-2"]]
     assert client.put_vectors_flat[0]["key"] == "centroid-key-0"
     assert client.put_vectors_flat[0]["data"] == {"float32": [0.15, 0.25]}
+
+
+@pytest.mark.asyncio
+async def test_stale_centroids_are_deleted_only_after_the_new_ones_are_written() -> None:
+    """The delete runs last (ADR-0007): a run that fails mid-write leaves the
+    old map in place rather than a map with its topic centres missing."""
+    client = FakeS3Vectors()
+    store = S3VectorsStoryStore(make_settings(), client=client)
+
+    await store.replace_centroid_points(
+        INDEX,
+        [CentroidPoint(point_id="new", vector=[0.1, 0.2], payload={"is_centroid": True})],
+        existing_centroid_keys=("old",),
+        owner_user_id=OWNER,
+    )
+
+    assert client.operations == ["put", "delete"]
 
 
 @pytest.mark.asyncio

@@ -149,12 +149,15 @@ async def _run(user_id: str, message_count: int, run_for_user: RunForUser) -> bo
         )
         return False
     logger.info(
-        "topic_run_finished user_id_hash=%s messages=%d status=%s chunks=%d topics=%d seconds=%.1f",
+        "topic_run_finished user_id_hash=%s messages=%d status=%s chunks=%d topics=%d"
+        " named=%d reused=%d seconds=%.1f",
         user_id_hash,
         message_count,
         result.status,
         result.points_clustered,
         result.clusters_found,
+        result.named,
+        result.reused,
         time.monotonic() - started,
     )
     return True

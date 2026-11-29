@@ -13,6 +13,8 @@ import numpy as np
 from app.clustering import CLUSTERING_ALGORITHM, AgglomerativeClusterer, ClusterAssignments
 from app.config import Settings
 from app.labeling import BedrockClusterLabeler, ClusterTheme
+from app.links import nearest_centroid_keys
+from app.naming import existing_topics, fallback_theme, match_topics
 from app.schemas import ClusterLabelResult
 from app.user_index import INDEX_NAME_PREFIX, index_name
 from app.vector_store import (
@@ -68,6 +70,8 @@ class StoryStore(Protocol):
 class ClusterWriteSet:
     point_updates: list[PointClusteringUpdate]
     centroid_points: list[CentroidPoint]
+    named: int
+    reused: int
 
 
 class ClusterLabelingService:
@@ -81,6 +85,7 @@ class ClusterLabelingService:
     ) -> None:
         self._min_topic_size = max(settings.cluster_min_size, 2)
         self._chunk_ceiling = settings.clustering_chunk_ceiling
+        self._reuse_threshold = settings.topic_name_reuse_jaccard
         self._store = store or S3VectorsStoryStore(settings)
         self._clusterer = clusterer or AgglomerativeClusterer(settings)
         self._labeler = labeler or BedrockClusterLabeler(settings)
@@ -142,6 +147,8 @@ class ClusterLabelingService:
             clusters_found=assignments.clusters_found,
             noise_points=assignments.noise_points,
             points_updated=points_updated + centroids_updated,
+            named=write_set.named,
+            reused=write_set.reused,
         )
 
     def _ceiling_exceeded(self, index: str, key_count: int) -> ClusterLabelResult:
@@ -179,13 +186,28 @@ class ClusterLabelingService:
             if label != -1:
                 points_by_cluster[label].append(point)
 
+        # Names follow members, not cluster ids: the previous run's topics are
+        # read off the points before this run's result replaces them.
+        matches = match_topics(
+            existing_topics(points),
+            {
+                cluster_id: frozenset(point.point_id for point in cluster_points)
+                for cluster_id, cluster_points in points_by_cluster.items()
+            },
+            threshold=self._reuse_threshold,
+        )
+
         themes: dict[int, ClusterTheme] = {}
         for cluster_id, cluster_points in sorted(points_by_cluster.items()):
+            if cluster_id in matches:
+                kept = matches[cluster_id]
+                themes[cluster_id] = ClusterTheme(theme=kept.theme, description=kept.description)
+                continue
             try:
                 themes[cluster_id] = await self._labeler.label_cluster(cluster_id, cluster_points)
             except Exception:
                 themes[cluster_id] = ClusterTheme(
-                    theme=f"Cluster {cluster_id}",
+                    theme=fallback_theme(cluster_id),
                     description=None,
                 )
 
@@ -217,12 +239,25 @@ class ClusterLabelingService:
                 )
             )
 
+        links = nearest_centroid_keys(
+            {_centroid_point_id(cluster_id): vector for cluster_id, vector in centroids.items()}
+        )
         centroid_points = [
-            _centroid_point(cluster_id, centroids[cluster_id], themes[cluster_id])
+            _centroid_point(
+                cluster_id,
+                centroids[cluster_id],
+                themes[cluster_id],
+                related_keys=links[_centroid_point_id(cluster_id)],
+            )
             for cluster_id in sorted(points_by_cluster)
         ]
 
-        return ClusterWriteSet(point_updates=updates, centroid_points=centroid_points)
+        return ClusterWriteSet(
+            point_updates=updates,
+            centroid_points=centroid_points,
+            named=len(points_by_cluster) - len(matches),
+            reused=len(matches),
+        )
 
 
 def _empty_result(*, points_read: int) -> ClusterLabelResult:
@@ -252,21 +287,33 @@ def _median_centroid(points: list[StoryPoint]) -> list[float]:
     return [float(value) for value in np.median(matrix, axis=0)]
 
 
-def _centroid_point(
-    cluster_id: int,
-    vector: list[float],
-    theme: ClusterTheme,
-) -> CentroidPoint:
+def _centroid_point_id(cluster_id: int) -> str:
     # S3 Vectors keys are plain strings, so the UUID5 is no longer forced by the
     # backend as it was by Qdrant (E49). It is kept because it is the identity
     # contract: the same cluster must land on the same key across runs so a
     # centroid is replaced rather than duplicated. The readable key stays in the
     # payload.
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"centroid:{CLUSTERING_ALGORITHM}:{cluster_id}"))
+
+
+def _centroid_point(
+    cluster_id: int,
+    vector: list[float],
+    theme: ClusterTheme,
+    *,
+    related_keys: list[str] | tuple[str, ...] = (),
+) -> CentroidPoint:
     centroid_key = f"centroid:{CLUSTERING_ALGORITHM}:{cluster_id}"
+    # Unprefixed, like `is_centroid`: a cross-service contract that
+    # data-provision-api reads to draw topic links (ADR-0008). The keys are
+    # this run's centroid keys in the same index. Omitted when there is no
+    # other topic to link to.
+    related = {"related_centroid_keys": list(related_keys)} if related_keys else {}
     return CentroidPoint(
-        point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, centroid_key)),
+        point_id=_centroid_point_id(cluster_id),
         vector=vector,
         payload={
+            **related,
             # Unprefixed, unlike every other clustering key: this is what
             # data-provision-api's reader checks to mark a point as central, and
             # what the next run's read pass uses to keep centroids out of
