@@ -91,6 +91,22 @@ async def handle_topic_run_batch(
     return {"batchItemFailures": [{"itemIdentifier": message_id} for message_id in failed]}
 
 
+def batch_failure(event: Mapping[str, Any]) -> dict[str, list[dict[str, str]]]:
+    """Report every message in the batch as failed, so SQS keeps them all."""
+    return {
+        "batchItemFailures": [
+            {"itemIdentifier": message.message_id} for message in _messages(event)
+        ]
+    }
+
+
+# Lambda treats an empty itemIdentifier as a complete batch failure. Returned
+# when the body cannot be read, so no message id is known.
+WHOLE_BATCH_FAILURE: dict[str, list[dict[str, str]]] = {
+    "batchItemFailures": [{"itemIdentifier": ""}]
+}
+
+
 def _messages(event: Mapping[str, Any]) -> list[_Message]:
     records = event.get("Records") if isinstance(event, Mapping) else None
     if not isinstance(records, list):

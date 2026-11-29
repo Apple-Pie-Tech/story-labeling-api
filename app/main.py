@@ -1,13 +1,20 @@
+import json
 import logging
-from collections.abc import AsyncIterator
-from typing import Annotated, Any
+from collections.abc import AsyncIterator, Callable
+from typing import Annotated
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 
 from app.clustering import ClusteringError
 from app.config import Settings, get_settings
 from app.labeling import LabelingError
-from app.queue_handler import DeadLetterQueue, SqsDeadLetterQueue, handle_topic_run_batch
+from app.queue_handler import (
+    WHOLE_BATCH_FAILURE,
+    DeadLetterQueue,
+    SqsDeadLetterQueue,
+    batch_failure,
+    handle_topic_run_batch,
+)
 from app.schemas import ClusterLabelResult
 from app.service import ClusterLabelingService
 from app.user_index import require_uuid
@@ -53,19 +60,65 @@ def get_dead_letter_queue(
     )
 
 
+ServiceFactory = Callable[[], ClusterLabelingService]
+DeadLetterFactory = Callable[[], DeadLetterQueue | None]
+
+
+def get_events_service_factory() -> ServiceFactory:
+    # A factory rather than the service itself: /events must build it inside
+    # its own try, because a dependency that raises turns into an HTTP error
+    # Lambda would count as success, deleting the whole batch.
+    return lambda: ClusterLabelingService(get_settings())
+
+
+def get_events_dead_letter_factory() -> DeadLetterFactory:
+    return lambda: get_dead_letter_queue(get_settings())
+
+
 @app.post("/events")
 async def topic_run_events(
-    service: Annotated[ClusterLabelingService, Depends(get_cluster_labeling_service)],
-    dead_letter_queue: Annotated[DeadLetterQueue | None, Depends(get_dead_letter_queue)],
-    event: Annotated[dict[str, Any], Body()],
+    request: Request,
+    build_service: Annotated[ServiceFactory, Depends(get_events_service_factory)],
+    build_dead_letter_queue: Annotated[
+        DeadLetterFactory, Depends(get_events_dead_letter_factory)
+    ],
 ) -> dict[str, list[dict[str, str]]]:
     # Where the Lambda Web Adapter posts each SQS batch from the topic-run
     # queue (AWS_LWA_PASS_THROUGH_PATH defaults to /events). Reachable through
     # the IAM-authorized function URL too, so a caller needs the same rights as
     # for /cluster-labels. See app/queue_handler.py.
-    return await handle_topic_run_batch(
-        event, run_for_user=service.run_for_user, dead_letter_queue=dead_letter_queue
-    )
+    #
+    # Lambda treats any HTTP status as success, so nothing here may raise or
+    # let FastAPI answer 422/500: the body is parsed and the dependencies are
+    # built by hand, and a failure reports the batch back. Logged without
+    # message bodies.
+    try:
+        event = json.loads(await request.body())
+    except (ValueError, UnicodeDecodeError):
+        logger.error("topic_run_events_unreadable: the body is not JSON")
+        return WHOLE_BATCH_FAILURE
+    if not isinstance(event, dict):
+        logger.error("topic_run_events_unreadable: the body is not an SQS event")
+        return WHOLE_BATCH_FAILURE
+
+    try:
+        service = build_service()
+    except Exception:
+        logger.exception("topic_run_events_setup_failed: could not build the service")
+        return batch_failure(event)
+    try:
+        try:
+            dead_letter_queue = build_dead_letter_queue()
+        except Exception:
+            logger.exception(
+                "topic_run_events_setup_failed: could not build the dead-letter queue"
+            )
+            return batch_failure(event)
+        return await handle_topic_run_batch(
+            event, run_for_user=service.run_for_user, dead_letter_queue=dead_letter_queue
+        )
+    finally:
+        await service.aclose()
 
 
 @app.post("/cluster-labels", response_model=ClusterLabelResult)
