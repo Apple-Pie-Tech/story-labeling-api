@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     # evals/kg_eval/README.md ("Chunk ceiling").
     clustering_chunk_ceiling: int = 5000
 
+    # Where the queue consumer moves a message whose user id is not a UUID
+    # (app/queue_handler.py). Set by Terraform; unset locally.
+    topic_run_dead_letter_queue_url: str | None = None
+
     aws_region: str = "us-east-1"
     # Nova Pro, not an OpenAI or Claude model: the GPT-6/GPT-5.6 families and every
     # Claude 5.x model are listed in this account's Bedrock catalogue but return

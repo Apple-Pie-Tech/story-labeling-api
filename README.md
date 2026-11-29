@@ -48,9 +48,19 @@ curl -X POST http://localhost:8001/cluster-labels
 
 A run rebuilds **one user's** topics from that user's own S3 Vectors index (ADR-0002, ADR-0003):
 
-- `POST /cluster-labels` requires `X-Ingest-User-Id: <canonical UUID>` (400 otherwise). There is no
-  whole-collection run. The function URL is IAM-authorized; data-ingestion calls it with SigV4
-  after each ingest, passing the user id from the verified token.
+- **Queue (normal trigger, ADR-0006).** data-ingestion sends `{user_id, input_id}` to the SQS FIFO
+  queue `<stack>-topic-runs.fifo` (group `user_id`, deduplication `input_id`). The Lambda Web
+  Adapter delivers each batch (up to 10 messages, at most 3 invocations at once) to `POST /events`
+  (`app/queue_handler.py`), which runs each user once per batch and reports failed users' messages
+  in `batchItemFailures`. A message whose `user_id` is not a UUID is moved to the dead-letter queue
+  on first receive; a run that fails three receives lands there too. The function timeout is 900 s.
+- **HTTP (admin and local runs).** `POST /cluster-labels` requires `X-Ingest-User-Id: <canonical
+  UUID>` (400 otherwise) and calls the same `run_for_user`. There is no whole-collection run. The
+  function URL is IAM-authorized.
+- **Chunk ceiling.** A run first counts the index's keys. Over `CLUSTERING_CHUNK_CEILING` it logs one
+  `clustering_ceiling_exceeded` event (index hash, count, ceiling, no text), returns
+  `status: "ceiling_exceeded"` and is not retried. The value is measured in
+  `evals/kg_eval/README.md` ("Chunk ceiling"). Fewer chunks than one topic needs is `"empty"`.
 - `ClusterLabelingService.run_for_user(user_id)` (`app/service.py`) is the single entry point. It
   reads, writes and deletes stale centroids only in `index_name(user_id)` (`app/user_index.py`,
   `user-` + `sha256(user_id)[:32]`, the same rule as the other services). A user with no index yet
