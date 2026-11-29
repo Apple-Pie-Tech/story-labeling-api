@@ -12,12 +12,14 @@ from app.clustering import ClusterAssignments, HdbscanClusterer
 from app.config import Settings
 from app.labeling import BedrockClusterLabeler, ClusterTheme
 from app.schemas import ClusterLabelResult
+from app.user_index import index_name
 from app.vector_store import (
     CentroidPoint,
     LoadedPoints,
     PointClusteringUpdate,
     S3VectorsStoryStore,
     StoryPoint,
+    VectorIndexNotFoundError,
     clustering_metadata,
 )
 
@@ -31,18 +33,21 @@ class Labeler(Protocol):
 
 
 class StoryStore(Protocol):
-    async def load_points(self) -> LoadedPoints: ...
+    async def load_points(self, index: str) -> LoadedPoints: ...
 
     async def save_clustering_payloads(
         self,
+        index: str,
         updates: Sequence[PointClusteringUpdate],
     ) -> int: ...
 
     async def replace_centroid_points(
         self,
+        index: str,
         centroids: Sequence[CentroidPoint],
         *,
         existing_centroid_keys: Sequence[str] = (),
+        owner_user_id: str,
     ) -> int: ...
 
     async def aclose(self) -> None: ...
@@ -76,14 +81,40 @@ class ClusterLabelingService:
         if close_labeler is not None:
             await close_labeler()
 
-    async def run(self) -> ClusterLabelResult:
-        loaded = await self._store.load_points()
+    async def run_for_user(self, user_id: str) -> ClusterLabelResult:
+        """Rebuild one user's topics from their own index, and nothing else.
+
+        The single entry point for a topic run: the HTTP route calls it today,
+        and the queue consumer (ADR-0006) will. Every read, write and the stale
+        centroid delete go to `index_name(user_id)`, so other users' points,
+        topics and centroids are unreachable from here. A user with no index
+        yet has nothing to label, and the run is an "empty" no-op.
+
+        Raises ValueError when `user_id` is not a canonical UUID.
+        """
+        index = index_name(user_id)
+        try:
+            loaded = await self._store.load_points(index)
+        except VectorIndexNotFoundError:
+            return ClusterLabelResult(
+                status="empty",
+                points_read=0,
+                points_clustered=0,
+                clusters_found=0,
+                noise_points=0,
+                points_updated=0,
+            )
+
         assignments = self._clusterer.cluster(loaded.valid_points)
         write_set = await self._build_write_set(loaded.valid_points, assignments.labels)
-        points_updated = await self._store.save_clustering_payloads(write_set.point_updates)
+        points_updated = await self._store.save_clustering_payloads(
+            index, write_set.point_updates
+        )
         centroids_updated = await self._store.replace_centroid_points(
+            index,
             write_set.centroid_points,
             existing_centroid_keys=loaded.centroid_keys,
+            owner_user_id=user_id,
         )
 
         return ClusterLabelResult(

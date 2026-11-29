@@ -12,6 +12,7 @@ from app.vector_store import (
     LoadedPoints,
     PointClusteringUpdate,
     StoryPoint,
+    VectorIndexNotFoundError,
 )
 
 
@@ -27,8 +28,10 @@ class FakeStore:
         self.updates: list[PointClusteringUpdate] | None = None
         self.centroids: list[CentroidPoint] | None = None
         self.existing_centroid_keys: tuple[str, ...] | None = None
+        self.indexes: list[str] = []
 
-    async def load_points(self) -> LoadedPoints:
+    async def load_points(self, index: str) -> LoadedPoints:
+        self.indexes.append(index)
         return LoadedPoints(
             points_read=len(self.points),
             valid_points=self.points,
@@ -37,17 +40,23 @@ class FakeStore:
 
     async def save_clustering_payloads(
         self,
+        index: str,
         updates: list[PointClusteringUpdate],
     ) -> int:
+        self.indexes.append(index)
         self.updates = list(updates)
         return len(updates)
 
     async def replace_centroid_points(
         self,
+        index: str,
         centroids: list[CentroidPoint],
         *,
         existing_centroid_keys: tuple[str, ...] = (),
+        owner_user_id: str,
     ) -> int:
+        self.indexes.append(index)
+        self.owner_user_id = owner_user_id
         self.centroids = centroids
         self.existing_centroid_keys = tuple(existing_centroid_keys)
         return len(centroids)
@@ -89,6 +98,10 @@ def make_points() -> list[StoryPoint]:
     ]
 
 
+USER_ID = "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41"
+USER_INDEX = "user-d14581b9f6c0f42d3050e80d04d7cdc7"
+
+
 @pytest.mark.asyncio
 async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
     store = FakeStore(make_points())
@@ -99,7 +112,7 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
         labeler=FakeLabeler(),
     )
 
-    result = await service.run()
+    result = await service.run_for_user(USER_ID)
 
     assert result.status == "completed"
     assert result.points_read == 4
@@ -187,7 +200,7 @@ async def test_the_centroid_keys_from_the_read_pass_reach_the_write() -> None:
         labeler=FakeLabeler(),
     )
 
-    await service.run()
+    await service.run_for_user(USER_ID)
 
     assert store.existing_centroid_keys == ("centroid-key-0", "centroid-key-9")
 
@@ -221,3 +234,74 @@ def test_centroid_point_id_is_stable_and_unique_per_cluster() -> None:
 
     # The human-readable key stays available for tracing.
     assert point.payload["clustering_centroid_key"] == "centroid:hdbscan:0"
+
+
+@pytest.mark.asyncio
+async def test_a_run_reads_and_writes_only_the_users_own_index() -> None:
+    """Points, centroids and the stale delete all target one user's index."""
+    store = FakeStore(make_points(), centroid_keys=("stale",))
+    service = ClusterLabelingService(
+        Settings(),
+        store=store,
+        clusterer=FakeClusterer(labels=[0, 0, 1, -1]),
+        labeler=FakeLabeler(),
+    )
+
+    await service.run_for_user(USER_ID)
+
+    assert set(store.indexes) == {USER_INDEX}
+    assert store.existing_centroid_keys == ("stale",)
+
+
+class MissingIndexStore(FakeStore):
+    async def load_points(self, index: str) -> LoadedPoints:
+        raise VectorIndexNotFoundError(index)
+
+
+@pytest.mark.asyncio
+async def test_a_user_with_no_index_is_an_empty_no_op_run() -> None:
+    store = MissingIndexStore([])
+    service = ClusterLabelingService(
+        Settings(),
+        store=store,
+        clusterer=FakeClusterer(labels=[]),
+        labeler=FakeLabeler(),
+    )
+
+    result = await service.run_for_user(USER_ID)
+
+    assert result.status == "empty"
+    assert result.points_read == 0
+    assert store.updates is None
+    assert store.centroids is None
+
+
+@pytest.mark.asyncio
+async def test_a_non_uuid_user_id_is_refused_before_any_read() -> None:
+    store = FakeStore(make_points())
+    service = ClusterLabelingService(
+        Settings(),
+        store=store,
+        clusterer=FakeClusterer(labels=[0, 0, 1, -1]),
+        labeler=FakeLabeler(),
+    )
+
+    with pytest.raises(ValueError):
+        await service.run_for_user("user-123")
+    assert store.indexes == []
+
+
+@pytest.mark.asyncio
+async def test_centroids_are_written_as_owned_by_the_runs_user() -> None:
+    """data-provision-api drops any point not owned by the caller, centroids too."""
+    store = FakeStore(make_points())
+    service = ClusterLabelingService(
+        Settings(),
+        store=store,
+        clusterer=FakeClusterer(labels=[0, 0, 1, -1]),
+        labeler=FakeLabeler(),
+    )
+
+    await service.run_for_user(USER_ID)
+
+    assert store.owner_user_id == USER_ID

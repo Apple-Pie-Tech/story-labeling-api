@@ -7,10 +7,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # S3 Vectors bucket and index, both created by Terraform. The index pins the
-    # dimension and the non-filterable metadata keys at creation time.
+    # S3 Vectors bucket, created by Terraform. Each run reads and writes one
+    # user's index in it, named by app/user_index.py (ADR-0003).
     s3_vector_bucket: str | None = None
-    s3_vector_index: str = "apple-pie-story-chunks"
     # Capped by the service at its own limits: ListVectors returns at most 1000
     # per page, PutVectors accepts at most 500 per call.
     vector_list_batch_size: int = 500
