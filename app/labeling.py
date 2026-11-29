@@ -95,7 +95,15 @@ class BedrockConverseAPI:
     ) -> None:
         if client is None:
             boto3 = import_module("boto3")
-            client = boto3.client("bedrock-runtime", region_name=region)
+            botocore_config = import_module("botocore.config")
+            # One request per cluster against a 25-per-minute Nova Pro quota makes
+            # throttling routine, and a label that fails becomes "Cluster N". Adaptive
+            # mode rate-limits client-side and backs off instead of giving up after 4.
+            client = boto3.client(
+                "bedrock-runtime",
+                region_name=region,
+                config=botocore_config.Config(retries={"mode": "adaptive", "max_attempts": 10}),
+            )
         self._client = client
         self._max_tokens = max_tokens
 
