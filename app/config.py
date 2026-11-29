@@ -21,6 +21,16 @@ class Settings(BaseSettings):
     # (evals/kg_eval), where 0.66 matched the book's chapter structure best.
     cluster_distance_threshold: float = 0.66
     cluster_min_size: int = 3
+    # The most keys (chunks plus centroids) one run will cluster. Clustering
+    # memory grows with the square of the chunk count, so past this the run
+    # stops before reading any vector, logs `clustering_ceiling_exceeded` and
+    # is not retried (ADR-0006). Measured on the dev Lambda, see
+    # evals/kg_eval/README.md ("Chunk ceiling").
+    clustering_chunk_ceiling: int = 5000
+
+    # Where the queue consumer moves a message whose user id is not a UUID
+    # (app/queue_handler.py). Set by Terraform; unset locally.
+    topic_run_dead_letter_queue_url: str | None = None
 
     aws_region: str = "us-east-1"
     # Nova Pro, not an OpenAI or Claude model: the GPT-6/GPT-5.6 families and every
