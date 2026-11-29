@@ -29,3 +29,7 @@ def test_bedrock_labeling_temperature_valid_value_still_parses(monkeypatch):
     settings = Settings()
 
     assert settings.bedrock_labeling_temperature == 0.7
+
+
+def test_the_chunk_ceiling_defaults_to_the_value_measured_on_the_2048_mb_lambda() -> None:
+    assert Settings(_env_file=None).clustering_chunk_ceiling == 7500
