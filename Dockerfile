@@ -3,12 +3,13 @@
 # handler function, no application code aware of Lambda at all. The same image
 # runs under `docker run` and under Lambda.
 #
-# x86_64 for now, matching the other two services. No dependency forces it:
-# hdbscan, which had no linux-aarch64 wheel, was replaced by scikit-learn
-# (ADR-0004), and numpy and scikit-learn both ship aarch64 wheels. The move to
-# arm64 changes this argument and the function's architecture together
-# (ADR-0012).
-ARG LWA_ARCH=x86_64
+# arm64 (ADR-0012), built natively on GitHub's ubuntu-24.04-arm runner. numpy
+# and scikit-learn ship aarch64 wheels. This argument must match the build
+# platform and the function's architecture: deploy.yml builds for linux/arm64,
+# sets the function to arm64 in the same update-function-code call, and its
+# in-image smoke test (scripts/image_smoke.py) fails if the adapter binary is
+# built for anything else. An x86_64 build needs LWA_ARCH=x86_64.
+ARG LWA_ARCH=aarch64
 FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0-${LWA_ARCH} AS lambda-adapter
 
 
