@@ -517,3 +517,29 @@ async def test_written_centroids_carry_the_owners_user_id() -> None:
     await store.replace_centroid_points(INDEX, [centroid], owner_user_id="owner-uuid")
 
     assert client.put_vectors_flat[0]["metadata"] == {"is_centroid": True, "user_id": "owner-uuid"}
+
+
+@pytest.mark.asyncio
+async def test_count_keys_pages_through_keys_without_fetching_vectors_or_metadata() -> None:
+    client = FakeS3Vectors(
+        [
+            [record("input-1:0"), record("input-1:1")],
+            [record("input-1:2"), record("centroid-key-0")],
+        ]
+    )
+    store = S3VectorsStoryStore(make_settings(), client=client)
+
+    assert await store.count_keys(INDEX) == 4
+    assert len(client.list_calls) == 2
+    assert all(call["returnData"] is False for call in client.list_calls)
+    assert all(call["returnMetadata"] is False for call in client.list_calls)
+    assert all(call["indexName"] == INDEX for call in client.list_calls)
+
+
+@pytest.mark.asyncio
+async def test_count_keys_reports_a_missing_index() -> None:
+    client = FakeS3Vectors(list_error=FakeClientError("NotFoundException"))
+    store = S3VectorsStoryStore(make_settings(), client=client)
+
+    with pytest.raises(VectorIndexNotFoundError):
+        await store.count_keys(INDEX)
