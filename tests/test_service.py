@@ -196,6 +196,24 @@ async def test_service_writes_cluster_theme_and_noise_payloads() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failed_naming_call_is_logged_with_the_cluster_id_only(caplog) -> None:
+    service = ClusterLabelingService(
+        Settings(),
+        store=FakeStore(make_points()),
+        clusterer=FakeClusterer(labels=[0, 0, 1, -1]),
+        labeler=FakeLabeler(),
+    )
+
+    with caplog.at_level(logging.ERROR):
+        await service.run_for_user(USER_ID)
+
+    [record] = [r for r in caplog.records if "topic_naming_failed" in r.getMessage()]
+    assert record.getMessage() == "topic_naming_failed cluster_id=1"
+    assert record.exc_info is not None
+    assert not any(p.text in caplog.text for p in make_points())
+
+
+@pytest.mark.asyncio
 async def test_the_centroid_keys_from_the_read_pass_reach_the_write() -> None:
     """DeleteVectors has no filter, so the store needs the keys the read saw.
 
