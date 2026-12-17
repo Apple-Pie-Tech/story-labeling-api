@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     # confirmed by the incremental replay of the Feynman set
     # (evals/kg_eval/README.md, "Name reuse").
     topic_name_reuse_jaccard: float = 0.8
+    # The most topics one run asks the model to name, which bounds what a single
+    # run can cost (ADR-0014). Topics past it get the "Cluster N" placeholder,
+    # which is never reused, so the next run names them. A whole book makes 44.
+    max_new_topic_names_per_run: int = 100
 
     # Where the queue consumer moves a message whose user id is not a UUID
     # (app/queue_handler.py). Set by Terraform; unset locally.

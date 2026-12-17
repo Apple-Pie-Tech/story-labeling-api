@@ -479,6 +479,44 @@ async def test_only_a_topic_that_changed_past_the_threshold_is_named() -> None:
     assert clustering["x"]["theme"] == "Fresh 1"
 
 
+@pytest.mark.asyncio
+async def test_a_run_names_at_most_the_cap_and_the_next_run_names_the_rest(caplog) -> None:
+    labels = [0, 0, 1, 1, 2, 2]
+    points = [
+        StoryPoint(point_id=key, vector=[float(ord(key)), 1.0], text=key, payload={})
+        for key in "abcdef"
+    ]
+    settings = Settings(max_new_topic_names_per_run=2, cluster_min_size=2)
+
+    async def run(points: list[StoryPoint]) -> tuple[list[int], FakeStore]:
+        store, labeler = FakeStore(points), CountingLabeler()
+        service = ClusterLabelingService(
+            settings, store=store, clusterer=FakeClusterer(labels=labels), labeler=labeler
+        )
+        result = await service.run_for_user(USER_ID)
+        assert result.named == len(labeler.calls)
+        return labeler.calls, store
+
+    calls, store = await run(points)
+    assert calls == [0, 1]
+    written = clustering_by_point(store)
+    assert written["e"]["theme"] == "Cluster 2"
+    assert "topic_naming_capped new_topics=3 named=2" in caplog.text
+
+    relabelled = [
+        StoryPoint(
+            point_id=point.point_id,
+            vector=point.vector,
+            text=point.text,
+            payload={f"clustering_{k}": v for k, v in written[point.point_id].items()},
+        )
+        for point in points
+    ]
+    calls, store = await run(relabelled)
+    assert calls == [2]
+    assert clustering_by_point(store)["a"]["theme"] == "Fresh 0"
+
+
 def centroid_key(cluster_id: int) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"centroid:{CLUSTERING_ALGORITHM}:{cluster_id}"))
 
