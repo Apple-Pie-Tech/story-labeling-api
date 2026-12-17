@@ -86,6 +86,7 @@ class ClusterLabelingService:
         self._min_topic_size = max(settings.cluster_min_size, 2)
         self._chunk_ceiling = settings.clustering_chunk_ceiling
         self._reuse_threshold = settings.topic_name_reuse_jaccard
+        self._max_new_names = settings.max_new_topic_names_per_run
         self._store = store or S3VectorsStoryStore(settings)
         self._clusterer = clusterer or AgglomerativeClusterer(settings)
         self._labeler = labeler or BedrockClusterLabeler(settings)
@@ -197,11 +198,23 @@ class ClusterLabelingService:
             threshold=self._reuse_threshold,
         )
 
+        unnamed = sorted(points_by_cluster.keys() - matches.keys())
+        to_name = frozenset(unnamed[: self._max_new_names])
+        if len(unnamed) > len(to_name):
+            logger.warning(
+                "topic_naming_capped new_topics=%d named=%d", len(unnamed), len(to_name)
+            )
+
         themes: dict[int, ClusterTheme] = {}
         for cluster_id, cluster_points in sorted(points_by_cluster.items()):
             if cluster_id in matches:
                 kept = matches[cluster_id]
                 themes[cluster_id] = ClusterTheme(theme=kept.theme, description=kept.description)
+                continue
+            if cluster_id not in to_name:
+                themes[cluster_id] = ClusterTheme(
+                    theme=fallback_theme(cluster_id), description=None
+                )
                 continue
             try:
                 themes[cluster_id] = await self._labeler.label_cluster(cluster_id, cluster_points)
@@ -258,7 +271,7 @@ class ClusterLabelingService:
         return ClusterWriteSet(
             point_updates=updates,
             centroid_points=centroid_points,
-            named=len(points_by_cluster) - len(matches),
+            named=len(to_name),
             reused=len(matches),
         )
 
